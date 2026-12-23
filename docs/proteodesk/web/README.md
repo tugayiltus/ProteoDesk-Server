@@ -1,0 +1,171 @@
+# ProteoDesk web administration guide
+
+| | |
+|---|---|
+| Audience | Web administrators |
+| Status | First version: setup, sign-in, accounts, groups, devices, control roles, connections, address books and API tokens. There is no release yet |
+| Tested | Chromium and WebKit on macOS arm64, with the console from the [server guide](../server/README.md#run-the-console-for-a-test) |
+| Not tested | Firefox, Microsoft Edge, mobile browsers |
+| Last verified | 2026-12-22 |
+
+The console is for administration only. Remote sessions stay in the native clients.
+
+You need the console address and, the first time, a setup code from the server operator.
+
+## Create the first administrator
+
+1. Open the console address followed by `/setup/`.
+2. Enter the **Setup code**, a **User name** and a password of at least 12 characters, twice.
+3. Select **Create administrator**.
+
+Expected result: the **Accounts** page opens and shows your account. The code works once and expires after 24 hours.
+
+## Sign in and out
+
+Open the console address, enter your user name and password and select **Sign in**. Only administrators and group administrators can use the console. To leave, select **Sign out**.
+
+After 10 failed attempts for one user name from one address, wait up to 15 minutes.
+
+## Add an account
+
+1. Select **Add account**.
+2. Enter the user name and, if you want, a display name. Select **Administrator** only for people who manage the console.
+3. Select **Create invite**. The console shows an invite code. Copy it now, because it is not shown again.
+4. Send the person the code and the console address followed by `/invite/`.
+
+The person enters the code, chooses a password and selects **Set password**. You never see that password. If the code is lost, select **New invite code**. The old code then stops working.
+
+## Manage accounts
+
+| Action | Effect |
+|---|---|
+| **Disable** | The person can no longer sign in, and all sessions of the account end |
+| **Enable** | The person can sign in again |
+| **End sessions** | Signs the account out everywhere. The password stays the same |
+
+Disabling an account does not end a remote session that is already open. New connections by that account are refused if the server operator has [connected the ID server to the console](../server/README.md#let-the-server-decide-who-may-connect).
+
+## Organise accounts and devices in groups
+
+A user group holds accounts. A device group holds devices. Members of a user group see a device when that user group is selected in the device group. Owners always see their own devices.
+
+1. Open **User groups**, enter a **New group name** and select **Add group**.
+2. Select **Open** for the group. Enter the **User name of the new member** and select **Add member**.
+3. To let members see each other in the client, select **Members see each other in the client**.
+4. Open **Device groups** and add a group the same way.
+5. Select **Open** for it and choose the user groups under **User groups that see these devices**.
+6. Open **Devices** and choose the **Device group** of each device. **None, owner only** takes it out of its group.
+
+Expected result: after a refresh of the device list in the client, members see the device group and its devices. Removing a member, a device or a user group takes the devices away again at the next refresh.
+
+This only decides what people see in their list. To let them connect as well, see the next section.
+
+To correct the owner of a device, select **Change owner** on the **Devices** page. Only administrators can do this.
+
+## Decide who may connect
+
+These rules work only after the server operator has [connected the ID server to the console](../server/README.md#let-the-server-decide-who-may-connect). Until then, everyone who knows the ID and the password of a device can connect, as long as their client is signed out. A signed-in stock client gets `Failed to secure tcp` until the two are connected.
+
+An owner may always connect to their own devices, with no limits from the server. Everyone else needs a control role. Nobody can connect to a device that has no owner, or without signing in to the client. Administrators have no exception.
+
+1. Open **Control roles**, enter a **New role name** and select **Add role**. A new role allows everything.
+2. Select **Open** for the role. Under **Allowed on the device**, clear what its holders must not do.
+3. Open **Device groups** and select **Open** for the group. Choose the user groups under **User groups that see these devices** first.
+4. Under **Connections to these devices**, choose the **Control role** of each user group. **None, see only** keeps the devices visible without connections.
+
+Expected result: a member can connect at the next attempt. The device still asks for its password or for a click, as before.
+
+- A device can forbid more than the role. A role cannot allow what the device forbids.
+- Someone who has several roles for one device may do what at least one of them allows.
+- Changes apply to new connections. A session that is already open goes on with its old rights.
+- Without **Files**, **Tunnel**, **Camera** or **Terminal**, the server refuses that kind of connection at once.
+
+To block one device for everybody, its owner included, open **Devices** and select **Disable**. **Enable** allows connections again.
+
+## See who connected
+
+Open **Connections**. Only administrators see this page. It lists every attempt with the account, the device, the decision and its reason. Select **Refresh** for the newest entries.
+
+| Status | Meaning |
+|---|---|
+| **Refused** | The server refused the attempt. The reason is next to it |
+| **Allowed, not reported** | The server allowed it, but the device has not reported it |
+| **Reached the device** | The device has the connection. The person has not entered the password yet |
+| **Not accepted by the device** | It ended before the device accepted it, for example after a wrong password |
+| **Started** | The session is open, or the device could not report its end |
+| **Ended** | The session is over |
+
+The server writes the account, the device and the decision. The start and end come from the device itself.
+
+## Let someone manage one group
+
+1. Open the user group, enter the **User name of the new group administrator** and select **Add group administrator**.
+2. Choose the rights:
+
+| Right | Allows |
+|---|---|
+| **See members** | See the accounts of the group |
+| **Manage members** | Invite people into the group and disable, enable or sign out its members |
+| **Assign devices** | Put devices of members into the device groups that this user group may use |
+
+A group administrator sees only the pages and entries for these rights. Clear all rights to end the access.
+
+**Assign devices** can also give connections: when the user group has a control role for a device group, everyone in it who may connect there can then connect to a device that is put into it. Give this right only to people who may decide that.
+
+## Share an address book
+
+A shared address book gives several people the same list of computers in the RustDesk client. The entries and tags are changed in the client, not in the console. Personal address books are never shown here.
+
+1. Open **Address books**, enter a **New address book name** and select **Add address book**. You become its owner.
+2. Select **Open** for it.
+3. Enter a **User name to share with** and select **Share with account**, or choose a **Group to share with** and select **Share with group**. **Everyone** means every account, including later ones.
+4. A new share allows reading only. Choose the access next to its name:
+
+| Access | Allows |
+|---|---|
+| **Read** | See the entries |
+| **Read and write** | Also add, change and delete entries and tags |
+| **Full control** | Also rename the address book and change its shares, on this page of the console |
+
+Expected result: the address book appears in the client after a refresh. **Remove** takes it away again at the next refresh.
+
+If several shares reach one account, the strongest one counts. People with full control can share only with accounts and groups that they may see, and never with everyone. Only administrators can add an address book, change its owner or delete it. **Delete address book** also deletes its entries and cannot be undone.
+
+Like groups, address books do not allow or block connections.
+
+## Create an API token
+
+An API token lets a script or a setup program do a few tasks without a password. Only administrators see this page.
+
+1. Open **API tokens** and select **Add token**.
+2. Enter a **Token name** that says where it is used.
+3. Choose the rights:
+
+| Right | Allows |
+|---|---|
+| **Enroll devices** | A machine adds itself to the device list |
+| **Assign owner and device group** | Change the owner and the device group of any device |
+| **Add devices to address books** | Add and change entries in any shared address book |
+
+4. Choose how long it is **Valid for** and select **Create token**.
+5. Copy the token from the window. It is not shown again.
+
+Expected result: the token is in the list as **Active**, and **Last used** shows a time after its first use. **Revoke** ends it at once and for good.
+
+Put only tokens with **Enroll devices** alone on the machines that you set up. The other two rights reach every device and every shared address book, so keep them on a computer of an administrator.
+
+A token does not end with a new password or with **End sessions**. It is **Suspended** while the account that created it is disabled or is no longer an administrator, and works again afterwards. Revoke it when it is no longer needed.
+
+To use a token, see the [client deployment guide](../../../../client/docs/proteodesk/client/README.md) and the [command line tool](../server/README.md#assign-devices-from-a-script).
+
+## Problems
+
+| Symptom | Action |
+|---|---|
+| You are back on the sign-in page | Your session ended. Sign in again |
+| Setup code refused | It was used, replaced or is older than 24 hours. Ask the server operator for a new one |
+| A token stopped working | Look at its status under **API tokens**. An expired or revoked token cannot be used again. Add a new one |
+
+## Not available yet
+
+Policies, MFA, the audit log and updates have no page yet. An open session cannot be ended from the console.

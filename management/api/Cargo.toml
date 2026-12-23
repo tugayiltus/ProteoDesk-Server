@@ -1,0 +1,45 @@
+[package]
+name = "proteodesk-management"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+default-run = "proteodesk-management"
+
+# Own workspace, so the upstream hbbs manifest and lockfile stay unchanged.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.6"
+# Checks device signatures. The database driver already brings it.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+axum = "0.8"
+# The stock client writes its public key as Base64.
+base64 = "0.23"
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls-aws-lc-rs", "uuid"] }
+time = { version = "0.3", features = ["serde-well-known"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The command line tool. platform-verifier trusts the certificates of the operating system.
+ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+# Argon2 is far too slow without optimization, even for tests.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

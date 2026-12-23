@@ -8,6 +8,10 @@
 
 [**Configuration & environment variables**](docs/environment-variables.md)
 
+[**ProteoDesk server guide**](docs/proteodesk/server/README.md)
+
+[**ProteoDesk web administration guide**](docs/proteodesk/web/README.md)
+
 [**FAQ**](https://github.com/rustdesk/rustdesk/wiki/FAQ)
 
 [**How to migrate OSS to Pro**](https://rustdesk.com/docs/en/self-host/rustdesk-server-pro/installscript/#convert-from-open-source)

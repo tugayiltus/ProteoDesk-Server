@@ -1,0 +1,73 @@
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
+use std::env;
+use std::net::SocketAddr;
+use std::num::NonZeroU32;
+
+use anyhow::{Context, bail};
+use proteodesk_management::{accept_devices, accept_service, accounts, behind_proxy, limit_books, router};
+use sqlx::PgPool;
+use tokio::net::TcpListener;
+use tracing_subscriber::EnvFilter;
+
+const DEFAULT_LISTEN: &str = "127.0.0.1:21114";
+const USAGE: &str = "usage: proteodesk-management serve | setup-code";
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+
+    let command = env::args().nth(1);
+    let command = command.as_deref().context(USAGE)?;
+    if !matches!(command, "serve" | "setup-code") {
+        bail!(USAGE);
+    }
+    let url = env::var("DATABASE_URL").context("DATABASE_URL is not set")?;
+    let pool = PgPool::connect(&url).await.context("cannot connect to PostgreSQL")?;
+    sqlx::migrate!().run(&pool).await.context("database migration failed")?;
+    if command == "setup-code" {
+        println!("{}", accounts::issue_setup_code(&pool).await?);
+        return Ok(());
+    }
+
+    let listen = env::var("PROTEODESK_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
+    let mut app = router(pool);
+    if let Ok(entries) = env::var("PROTEODESK_MAX_BOOK_ENTRIES") {
+        let entries: NonZeroU32 = entries.parse().context("PROTEODESK_MAX_BOOK_ENTRIES is not a number above 0")?;
+        app = limit_books(app, entries.get());
+    }
+    if let Ok(secret) = env::var("PROTEODESK_SERVICE_SECRET") {
+        app = accept_service(app, &secret).context("PROTEODESK_SERVICE_SECRET is not usable")?;
+    }
+    if let Ok(address) = env::var("PROTEODESK_PUBLIC_ADDRESS") {
+        app = accept_devices(app, &address).context("PROTEODESK_PUBLIC_ADDRESS is not usable")?;
+    }
+    if let Ok(proxy) = env::var("PROTEODESK_TRUSTED_PROXY") {
+        app = behind_proxy(app, proxy.parse().context("PROTEODESK_TRUSTED_PROXY is not an IP address")?);
+    }
+    let listener = TcpListener::bind(&listen).await.with_context(|| format!("cannot listen on {listen}"))?;
+    tracing::info!("listening on {}", listener.local_addr()?);
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(shutdown())
+        .await
+        .context("server failed")
+}
+
+async fn shutdown() {
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                tracing::error!("cannot listen for SIGTERM: {error}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
+}

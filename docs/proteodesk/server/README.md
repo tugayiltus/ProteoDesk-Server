@@ -1,0 +1,184 @@
+# ProteoDesk server guide
+
+| | |
+|---|---|
+| Audience | Server operators |
+| Status | Baseline. ProteoDesk has no server release yet |
+| Tested | Stock RustDesk server 1.1.16 containers with stock client 1.5.5, Linux arm64, on an isolated network. Management API and console: macOS arm64 with PostgreSQL 17 and Caddy 2 |
+| Last verified | 2026-12-23 |
+
+This repository starts from the RustDesk server source. Today it provides the stock ID server `hbbs` and relay server `hbbr`. A first version of the management API and the web console can be built from source. There is no ProteoDesk installer yet.
+
+## Run the stock servers for a test
+
+Prerequisites: Docker with Compose, and permission to run containers. This file is for an isolated test. It publishes no ports, so other machines cannot reach it.
+
+1. Save this as `compose.yaml`:
+
+   ```yaml
+   services:
+     hbbs:
+       image: rustdesk/rustdesk-server@sha256:8ecdab65deb7c84652a626380e31d11a8f1fbafd97916d57f95c20628f943c00
+       command: ["hbbs", "-r", "hbbr:21117", "-k", "_"]
+       volumes: ["server-data:/root"]
+       networks: [lab]
+     hbbr:
+       image: rustdesk/rustdesk-server@sha256:8ecdab65deb7c84652a626380e31d11a8f1fbafd97916d57f95c20628f943c00
+       command: ["hbbr", "-k", "_"]
+       volumes: ["server-data:/root"]
+       networks: [lab]
+       depends_on: [hbbs]
+   volumes:
+     server-data:
+   networks:
+     lab:
+       internal: true
+   ```
+
+2. Run `docker compose up -d`.
+3. Run `docker compose ps`. Expected result: `hbbs` and `hbbr` are running.
+4. Run `docker compose cp hbbs:/root/id_ed25519.pub .` to copy the public key. Clients need the text in this file.
+
+`-k _` makes the servers use the generated key pair. A client with a wrong key is refused with `Key mismatch`.
+
+## Protect the key
+
+The data volume holds `id_ed25519` (private key), `id_ed25519.pub` (public key) and `db_v2.sqlite3` (device registrations). Never share `id_ed25519`. If the key pair is lost, every client must get the new public key.
+
+## Force relayed sessions
+
+Set the environment variable `ALWAYS_USE_RELAY=Y` on `hbbs` and recreate the container.
+
+## Problems
+
+| Symptom | Cause and action |
+|---|---|
+| Client shows `Remote desktop is offline` just after a restart | Devices count as offline until their next heartbeat. In the test this took up to 32 seconds. Try again. |
+| `Key mismatch` | The client has another public key. Copy the current one again. |
+
+## Run the management API for a test
+
+The API holds the accounts, sessions, reported devices, address books and audit log. The console and the stock clients use it. It speaks plain HTTP and listens on `127.0.0.1:21114` by default. Do not expose it to a network without a TLS proxy.
+
+Prerequisites: Rust 1.100 or newer, a C compiler, Docker and `curl`. Run all steps in one terminal, in the folder `management/api`.
+
+1. Start a temporary database. Its data is lost when the container stops.
+
+   ```sh
+   docker run -d --rm --name proteodesk-test-db -e POSTGRES_PASSWORD=change-me -p 127.0.0.1:55432:5432 postgres:17-alpine
+   export DATABASE_URL=postgres://postgres:change-me@127.0.0.1:55432/postgres
+   ```
+
+2. Build the program: `cargo build --release --locked`
+3. Create the setup code: `./target/release/proteodesk-management setup-code`. It creates the tables, prints one code and exits. The code works once and expires after 24 hours. A new code replaces the old one.
+4. Start the API in the background: `./target/release/proteodesk-management serve &`
+5. Create the first administrator. Replace `CODE` and the password, which needs at least 12 characters:
+
+   ```sh
+   curl -H 'content-type: application/json' -d '{"code":"CODE","username":"admin","password":"REPLACE-THIS-PASSWORD"}' http://127.0.0.1:21114/admin/v1/setup
+   ```
+
+   Expected result: a reply with `"is_admin":true`. A second try with the same code is refused.
+6. Run `curl http://127.0.0.1:21114/admin/v1/health`. Expected result: `{"status":"ok"}`.
+7. Stop the API with `kill %1` and the database with `docker stop proteodesk-test-db`.
+
+| Setting | Meaning |
+|---|---|
+| `DATABASE_URL` | PostgreSQL address. Required. Treat it as a secret |
+| `PROTEODESK_LISTEN` | Address and port of the API. Default `127.0.0.1:21114` |
+| `PROTEODESK_TRUSTED_PROXY` | IP address of your reverse proxy, as the API sees it. Set it only when a proxy is in front. The API then takes the client address from the last `X-Forwarded-For` entry of requests from that address |
+| `PROTEODESK_SERVICE_SECRET` | Lets the ID server ask who may connect. At least 32 characters. Without it, these questions are refused. See [connections](#let-the-server-decide-who-may-connect) |
+| `PROTEODESK_MAX_BOOK_ENTRIES` | Most entries in one address book, personal ones included. A number above 0. Default: no limit |
+
+Without `PROTEODESK_TRUSTED_PROXY`, everyone behind the proxy shares one address for the sign-in limit. Never set it to an address that other people can send from.
+
+After 10 failed sign-ins for one user name from one address, that pair must wait up to 15 minutes.
+
+A lower `PROTEODESK_MAX_BOOK_ENTRIES` deletes nothing. A book above it only takes no new entries.
+
+The audit log holds who created, shared, renamed or deleted a shared address book. It does not hold changes of entries and tags in any address book. Device passwords that a client sends with an address book entry are not stored.
+
+The audit log cannot be changed through the API. The database owner can still remove that protection, so limit who has the database password.
+
+## Let the server decide who may connect
+
+The changed `hbbs` in this repository can ask the management API before every connection. The API decides from the owner, the groups and the control roles, see [who may connect](../web/README.md#decide-who-may-connect). Without the two settings below, `hbbs` asks nobody and works like the stock server.
+
+Prerequisites: `hbbs` runs with its private key (`-k _`), and every person signs in to the client with their account.
+
+1. Build it in the top folder of the repository: `cargo build --locked --release -p hbbs --bin hbbs`
+2. Create one long random secret, for example with `openssl rand -hex 32`.
+3. Start the management API with this secret in `PROTEODESK_SERVICE_SECRET`.
+4. Give each device an owner, or a device group and a control role. Devices without an owner refuse everyone after the next step.
+5. Start `hbbs` with both settings:
+
+| Setting of `hbbs` | Meaning |
+|---|---|
+| `PROTEODESK_ADMISSION_URL` | Full address of the question, for example `http://api.internal:21114/internal/v1/admission` |
+| `PROTEODESK_ADMISSION_SECRET` | The same secret as in step 2 |
+
+Expected result: the log of `hbbs` says `connection admission: on`. A client without an account gets `Sign in to your account to connect to this device.`
+
+- With only one of the settings, or without the private key, `hbbs` does not start.
+- When the API gives no valid answer within 2.5 seconds, nobody can open a new connection. The client shows `The server cannot check this connection now. Try again later.` Open sessions go on.
+- The question holds the secret and the account token of the caller. Keep an `http` address on an internal network that clients cannot reach, or use `https`. The public proxy must not forward `/internal`.
+- A device that accepts direct IP access takes connections that `hbbs` never sees. Switch that off on managed devices.
+- The Android client does not follow the limits of a control role. It still follows the decision to connect or not.
+- **Switch sides** inside a session is refused.
+
+To go back, start `hbbs` without both settings. A stock client that is signed in to an account can then not connect over TCP and shows `Failed to secure tcp`, as with the stock `hbbs`. Sign out of the account in the client first.
+
+## Assign devices from a script
+
+The program `proteodesk` gives devices an owner, a device group or an entry in a shared address book. It is built together with the API and works from any computer that reaches the server.
+
+Prerequisites: an API token with the right for the task, from the console, and a device that is already in the device list.
+
+1. Set the address: `export PROTEODESK_URL=http://127.0.0.1:21114`. Any address outside this computer must start with `https://`.
+2. Enter the token without showing it, in `bash` or `zsh`: `read -rs PROTEODESK_TOKEN && export PROTEODESK_TOKEN`
+3. Assign the device. Leave out the options that you do not need:
+
+   ```sh
+   ./target/release/proteodesk assign 123456789 --user alice --device-group "Lab machines" --address-book "Lab book" --tag lab
+   ```
+
+   Expected result: `123456789 is assigned as requested.` Repeating the command changes nothing.
+
+The account, the device group and the address book must exist. The address book entry can also be for an ID that is not in the device list. If one part is refused, nothing is changed.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done |
+| 1 | Refused or not reachable. The reason is printed |
+| 2 | Wrong options |
+
+The program uses the certificates that the operating system trusts. It never takes the token as an option, because other people on the computer can read the options of a running program.
+
+The database keeps only a hash of each token. The audit log names the token behind each enrollment, owner and device group change.
+
+## Run the console for a test
+
+The console is a folder of static files. The proxy serves it together with the API under one HTTPS address. The steps below use a certificate that browsers do not trust, for your own computer only.
+
+Prerequisites: steps 1 to 3 of the previous section, Node.js 26 with npm, and Docker Desktop. Use the same terminal, in the folder `management/api`.
+
+1. Build the files: `(cd ../web && npm ci && npm run build)`. Expected result: the folder `management/web/out` exists.
+2. Start the API for use behind a proxy: `PROTEODESK_TRUSTED_PROXY=127.0.0.1 ./target/release/proteodesk-management serve &`
+3. Start the proxy:
+
+   ```sh
+   docker run -d --rm --name proteodesk-test-proxy -p 127.0.0.1:8443:8443 \
+     -e PROTEODESK_SITE=https://localhost:8443 -e PROTEODESK_API=host.docker.internal:21114 \
+     -v "$PWD/../web/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$PWD/../web/out:/srv:ro" caddy:2-alpine
+   ```
+
+4. Open `https://localhost:8443/setup/` and accept the certificate warning. Continue with the [web administration guide](../web/README.md).
+5. Stop the proxy with `docker stop proteodesk-test-proxy`, then stop the API and the database as in the previous section.
+
+A server for real use needs a host name with a trusted certificate. That setup has not been tested yet.
+
+## Not available yet
+
+Centralized update management is planned. Nothing checks for or installs ProteoDesk updates today. The stock `hbbs` source asks `api.rustdesk.com` for a new version at start and once a day, and only logs the answer. In the isolated test, without internet access, `hbbs` worked normally.
+
+TLS with a trusted certificate, a reverse proxy on Linux, public network ports, health checks, backup and restore, upgrade and rollback have no tested ProteoDesk procedure. For stock server options see [environment variables](../../environment-variables.md).

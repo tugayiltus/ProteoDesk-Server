@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Format, lint and test the management API against a disposable PostgreSQL.
+# Usage: check.sh [cargo test arguments]
+set -euo pipefail
+cd "$(dirname "$0")/../api"
+POSTGRES_IMAGE=postgres:17-alpine
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+container="$(docker run -d --rm --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=synthetic -p 127.0.0.1::5432 "$POSTGRES_IMAGE" -c fsync=off -c max_connections=200)"
+trap 'docker rm -f "$container" >/dev/null' EXIT
+for _ in $(seq 1 60); do docker exec "$container" pg_isready -qh 127.0.0.1 -U postgres && break; sleep 0.5; done
+port="$(docker port "$container" 5432/tcp | head -1 | sed 's/.*://')"
+export DATABASE_URL="postgres://postgres:synthetic@127.0.0.1:$port/postgres"
+cargo test --locked "$@"

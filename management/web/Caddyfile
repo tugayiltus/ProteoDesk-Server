@@ -1,0 +1,20 @@
+# The console and the management API on one HTTPS origin.
+# PROTEODESK_SITE is the public address, PROTEODESK_API the address of the management service.
+{$PROTEODESK_SITE} {
+	root /srv
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), geolocation=(), microphone=()"
+		Content-Security-Policy "frame-ancestors 'none'"
+		-Server
+	}
+	reverse_proxy /api/* {$PROTEODESK_API}
+	reverse_proxy /admin/v1/* {$PROTEODESK_API}
+	file_server
+	handle_errors {
+		rewrite /{err.status_code}.html
+		file_server
+	}
+}
