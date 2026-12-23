@@ -1,3 +1,4 @@
+use crate::admission::{connection_type, Admission, Grant, Question};
 use crate::common::*;
 use crate::peer::*;
 use hbb_common::{
@@ -16,7 +17,7 @@ use hbb_common::{
         register_pk_response::Result::{TOO_FREQUENT, UUID_MISMATCH},
         *,
     },
-    tcp::FramedStream,
+    tcp::{Encrypt, FramedStream},
     timeout,
     tokio::{
         self,
@@ -31,7 +32,7 @@ use hbb_common::{
     AddrMangle, ResultType,
 };
 use ipnetwork::Ipv4Network;
-use sodiumoxide::crypto::sign;
+use sodiumoxide::crypto::{box_, secretbox, sign};
 use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -51,7 +52,8 @@ const REG_TIMEOUT: i64 = 30_000;
 type TcpStreamSink = SplitSink<Framed<TcpStream, BytesCodec>, Bytes>;
 type WsSink = SplitSink<tokio_tungstenite::WebSocketStream<TcpStream>, tungstenite::Message>;
 enum Sink {
-    TcpStream(TcpStreamSink),
+    // The key is set when the client accepted the key exchange.
+    TcpStream(TcpStreamSink, Option<Encrypt>),
     Ws(WsSink),
 }
 type Sender = mpsc::UnboundedSender<Data>;
@@ -83,15 +85,41 @@ fn validate_relay_response(uuid: &str, relay_server: &str) -> Result<(), &'stati
     validate_relay_uuid(uuid)
 }
 
-fn relay_request_for_peer(request: RequestRelay, addr: SocketAddr) -> RequestRelay {
+fn relay_request_for_peer(request: RequestRelay, addr: SocketAddr, grant: Grant) -> RequestRelay {
     RequestRelay {
         socket_addr: AddrMangle::encode(addr).into(),
         token: Default::default(),
         // The peer expects permission overrides and audit context to come from the server.
-        control_permissions: MessageField::none(),
-        controlled_context: MessageField::none(),
+        control_permissions: grant.control_permissions,
+        controlled_context: grant.controlled_context,
         ..request
     }
+}
+
+/// The offer of the stock key exchange: a one-time public key, signed with the server key.
+fn key_exchange_offer(sk: &sign::SecretKey) -> (RendezvousMessage, box_::SecretKey) {
+    let (our_pk, our_sk) = box_::gen_keypair();
+    let mut msg_out = RendezvousMessage::new();
+    msg_out.set_key_exchange(KeyExchange {
+        keys: vec![sign::sign(&our_pk.0, sk).into()],
+        ..Default::default()
+    });
+    (msg_out, our_sk)
+}
+
+fn key_exchange_answer(bytes: &[u8]) -> Option<Vec<Bytes>> {
+    match RendezvousMessage::parse_from_bytes(bytes).ok()?.union {
+        Some(rendezvous_message::Union::KeyExchange(answer)) => Some(answer.keys),
+        _ => None,
+    }
+}
+
+/// The client answers with its one-time public key and the sealed session key.
+fn accept_key_exchange(keys: &[Bytes], our_sk: &box_::SecretKey) -> ResultType<secretbox::Key> {
+    let [their_pk, sealed_key] = keys else {
+        bail!("Handshake failed: {} keys", keys.len());
+    };
+    Encrypt::decode(sealed_key, their_pk, our_sk)
 }
 
 // An online query for about 5000 ids is the largest message a client sends here.
@@ -158,6 +186,7 @@ pub struct RendezvousServer {
     relay_servers0: Arc<RelayServers>,
     rendezvous_servers: Arc<Vec<String>>,
     inner: Arc<Inner>,
+    admission: Option<Arc<Admission>>,
 }
 
 enum LoopFailure {
@@ -182,6 +211,12 @@ impl RendezvousServer {
         rmem: usize,
     ) -> ResultType<()> {
         let (key, sk) = Self::get_server_sk(key)?;
+        let admission = Admission::from_args()?.map(Arc::new);
+        if admission.is_some() && sk.is_none() {
+            // Without the key exchange a signed-in client cannot connect.
+            bail!("Connection admission needs the private key of the server");
+        }
+        log::info!("connection admission: {}", if admission.is_some() { "on" } else { "off" });
         let nat_port = port - 1;
         let ws_port = port + 2;
         let pm = PeerMap::new().await?;
@@ -220,6 +255,7 @@ impl RendezvousServer {
                 mask,
                 local_ip,
             }),
+            admission,
         };
         log::info!("mask: {:?}", rs.inner.mask);
         log::info!("local-ip: {:?}", rs.inner.local_ip);
@@ -602,9 +638,22 @@ impl RendezvousServer {
                     if let Some(sink) = sink.take() {
                         self.tcp_punch.lock().await.insert(try_into_v4(addr), sink);
                     }
+                    // The stock client does not say the connection type here.
+                    let grant = match self.admit("relay", &rf.id, &rf.token, None, addr, ws).await {
+                        Ok(grant) => grant,
+                        Err(message) => {
+                            let mut msg_out = RendezvousMessage::new();
+                            msg_out.set_relay_response(RelayResponse {
+                                refuse_reason: message,
+                                ..Default::default()
+                            });
+                            allow_err!(self.send_to_tcp_sync(msg_out, addr).await);
+                            return true;
+                        }
+                    };
                     if let Some(peer) = self.pm.get_in_memory(&rf.id).await {
                         let mut msg_out = RendezvousMessage::new();
-                        msg_out.set_request_relay(relay_request_for_peer(rf, addr));
+                        msg_out.set_request_relay(relay_request_for_peer(rf, addr, grant));
                         let peer_addr = peer.read().await.socket_addr;
                         self.tx.send(Data::Msg(msg_out.into(), peer_addr)).ok();
                     }
@@ -783,6 +832,30 @@ impl RendezvousServer {
         Ok(())
     }
 
+    /// Asks for a decision on a connection request. The error is the text for the caller.
+    async fn admit(
+        &self,
+        request: &'static str,
+        target: &str,
+        token: &str,
+        connection_type: Option<&'static str>,
+        addr: SocketAddr,
+        ws: bool,
+    ) -> Result<Grant, String> {
+        let Some(admission) = &self.admission else {
+            return Ok(Grant::default());
+        };
+        let question = Question {
+            target,
+            token,
+            request,
+            connection_type,
+            transport: if ws { "websocket" } else { "tcp" },
+            address: try_into_v4(addr).ip(),
+        };
+        admission.ask(&question).await
+    }
+
     #[inline]
     async fn handle_punch_hole_request(
         &mut self,
@@ -801,6 +874,19 @@ impl RendezvousServer {
             });
             return Ok((msg_out, None));
         }
+        // Before the lookup, so that a refusal does not tell whether the device exists.
+        let kind = connection_type(ph.conn_type);
+        let grant = match self.admit("punch_hole", &ph.id, &ph.token, Some(kind), addr, ws).await {
+            Ok(grant) => grant,
+            Err(message) => {
+                let mut msg_out = RendezvousMessage::new();
+                msg_out.set_punch_hole_response(PunchHoleResponse {
+                    other_failure: message,
+                    ..Default::default()
+                });
+                return Ok((msg_out, None));
+            }
+        };
         let id = ph.id;
         // punch hole request from A, relay to B,
         // check if in same intranet first,
@@ -859,6 +945,8 @@ impl RendezvousServer {
                 msg_out.set_fetch_local_addr(FetchLocalAddr {
                     socket_addr,
                     relay_server,
+                    control_permissions: grant.control_permissions,
+                    controlled_context: grant.controlled_context,
                     ..Default::default()
                 });
             } else {
@@ -872,6 +960,8 @@ impl RendezvousServer {
                     socket_addr,
                     nat_type: ph.nat_type,
                     relay_server,
+                    control_permissions: grant.control_permissions,
+                    controlled_context: grant.controlled_context,
                     ..Default::default()
                 });
             }
@@ -928,7 +1018,11 @@ impl RendezvousServer {
         if let Some(sink) = sink.as_mut() {
             if let Ok(bytes) = msg.write_to_bytes() {
                 match sink {
-                    Sink::TcpStream(s) => {
+                    Sink::TcpStream(s, encrypt) => {
+                        let bytes = match encrypt {
+                            Some(encrypt) => encrypt.enc(&bytes),
+                            None => bytes,
+                        };
                         allow_err!(s.send(Bytes::from(bytes)).await);
                     }
                     Sink::Ws(ws) => {
@@ -1309,8 +1403,29 @@ impl RendezvousServer {
             let mut framed = Framed::new(stream, BytesCodec::new());
             framed.codec_mut().set_max_packet_length(*MAX_MESSAGE);
             let (a, mut b) = framed.split();
-            sink = Some(Sink::TcpStream(a));
-            while let Ok(Some(Ok(bytes))) = timeout(30_000, b.next()).await {
+            sink = Some(Sink::TcpStream(a, None));
+            let mut offered = None;
+            if let (Some(_), Some(sk)) = (&self.admission, &self.inner.sk) {
+                let (msg_out, our_sk) = key_exchange_offer(sk);
+                Self::send_to_sink(&mut sink, msg_out).await;
+                offered = Some(our_sk);
+            }
+            let mut decrypt: Option<Encrypt> = None;
+            while let Ok(Some(Ok(mut bytes))) = timeout(30_000, b.next()).await {
+                if let Some(decrypt) = &mut decrypt {
+                    decrypt.dec(&mut bytes)?;
+                } else if let Some(our_sk) = offered.take() {
+                    // Only the first message can accept the offer. Clients that have no
+                    // token to protect skip the offer and go on in plain text.
+                    if let Some(keys) = key_exchange_answer(&bytes) {
+                        let key = accept_key_exchange(&keys, &our_sk)?;
+                        if let Some(Sink::TcpStream(_, encrypt)) = &mut sink {
+                            *encrypt = Some(Encrypt::new(key.clone()));
+                        }
+                        decrypt = Some(Encrypt::new(key));
+                        continue;
+                    }
+                }
                 if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
                     break;
                 }
@@ -1538,7 +1653,7 @@ mod tests {
         let context = request.controlled_context.mut_or_insert_default();
         context.conn_audit_ref = "audit-ref".into();
 
-        let forwarded = relay_request_for_peer(request, addr);
+        let forwarded = relay_request_for_peer(request, addr, Grant::default());
         assert!(forwarded.token.is_empty());
         assert!(forwarded.control_permissions.is_none());
         assert!(forwarded.controlled_context.is_none());
