@@ -1,6 +1,6 @@
 //! First administrator, invitations and account management.
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -19,6 +19,7 @@ use crate::sessions::Staff;
 
 const SETUP_CODE_HOURS: i32 = 24;
 const INVITE_HOURS: i32 = 72;
+const RECOVERY_HOURS: i32 = 1;
 const MAX_NAME_CHARS: usize = 128;
 const MIN_PASSWORD_CHARS: usize = 12;
 const MAX_PASSWORD_BYTES: usize = 1024;
@@ -96,6 +97,32 @@ pub async fn issue_setup_code(pool: &PgPool) -> anyhow::Result<String> {
     Ok(code)
 }
 
+/// Creates a code that gives an existing global administrator a new password. Only
+/// someone with a shell on the server can ask for it. Until it is used, nothing changes.
+pub async fn issue_recovery_code(pool: &PgPool, username: &str) -> anyhow::Result<String> {
+    let mut transaction = pool.begin().await?;
+    let user: Option<(Uuid, String)> = sqlx::query_as("SELECT id, username FROM users WHERE username = lower($1) AND is_admin FOR UPDATE")
+        .bind(username)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    let (id, username) = user.context("there is no global administrator with this user name")?;
+    let code = issue_code(&mut transaction, Some(id), RECOVERY_HOURS).await?;
+    sqlx::query("UPDATE one_time_codes SET recovery = true WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    let event = Event {
+        actor: None,
+        action: "user.recovery_code",
+        scope: "users",
+        target: &username,
+        changes: json!({ "recovery_code": REDACTED }),
+    };
+    audit::record_own(&mut transaction, event).await?;
+    transaction.commit().await?;
+    Ok(code)
+}
+
 async fn issue_code(connection: &mut PgConnection, user: Option<Uuid>, hours: i32) -> anyhow::Result<String> {
     let code = secrets::new_token()?;
     sqlx::query("DELETE FROM one_time_codes WHERE user_id IS NOT DISTINCT FROM $1")
@@ -123,12 +150,12 @@ async fn check_code(pool: &PgPool, code: &str, for_setup: bool) -> Result<(), Ap
     if valid { Ok(()) } else { Err(INVALID_CODE) }
 }
 
-/// Uses up a code and returns the invited user, or `None` for a setup code.
+/// Uses up a code. Returns its user, or `None` for a setup code, and whether it is for recovery.
 /// The row lock lets only one of several parallel requests succeed.
-async fn use_code(connection: &mut PgConnection, code: &str, for_setup: bool) -> Result<Option<Uuid>, ApiError> {
-    sqlx::query_scalar(
+async fn use_code(connection: &mut PgConnection, code: &str, for_setup: bool) -> Result<(Option<Uuid>, bool), ApiError> {
+    sqlx::query_as(
         "UPDATE one_time_codes SET used_at = now() \
-         WHERE code_hash = $1 AND (user_id IS NULL) = $2 AND used_at IS NULL AND expires_at > now() RETURNING user_id",
+         WHERE code_hash = $1 AND (user_id IS NULL) = $2 AND used_at IS NULL AND expires_at > now() RETURNING user_id, recovery",
     )
     .bind(secrets::digest(code))
     .bind(for_setup)
@@ -398,16 +425,23 @@ pub async fn accept_invite(State(pool): State<PgPool>, Input(input): Input<Invit
     let hash = secrets::hash_password(password).await?;
 
     let mut transaction = pool.begin().await?;
-    let id = use_code(&mut transaction, &input.code, false).await?;
-    let user: User = sqlx::query_as("UPDATE users SET password_hash = $2 WHERE id = $1 AND password_hash IS NULL AND disabled_at IS NULL RETURNING *")
-        .bind(id)
-        .bind(hash)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(INVALID_CODE)?;
+    let (id, recovery) = use_code(&mut transaction, &input.code, false).await?;
+    let user: User = sqlx::query_as(
+        "UPDATE users SET password_hash = $2, disabled_at = NULL \
+         WHERE id = $1 AND ($3 OR password_hash IS NULL AND disabled_at IS NULL) RETURNING *",
+    )
+    .bind(id)
+    .bind(hash)
+    .bind(recovery)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or(INVALID_CODE)?;
+    if recovery {
+        revoke_sessions(&mut transaction, user.id).await?;
+    }
     let event = Event {
         actor: Some((user.id, &user.username)),
-        action: "user.activate",
+        action: if recovery { "user.recover" } else { "user.activate" },
         scope: "users",
         target: &user.username,
         changes: json!({ "password": REDACTED }),

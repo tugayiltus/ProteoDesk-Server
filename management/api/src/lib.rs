@@ -24,6 +24,7 @@ mod sessions;
 mod shared_books;
 mod strategies;
 mod updates;
+pub mod vault;
 
 use std::net::{IpAddr, SocketAddr};
 

@@ -244,6 +244,7 @@ To use a token, see the [client deployment guide](../../../../client/docs/proteo
 |---|---|
 | You are back on the sign-in page | Your session ended. Sign in again |
 | Setup code refused | It was used, replaced or is older than 24 hours. Ask the server operator for a new one |
+| No administrator can sign in | The server operator can [create a recovery code](../server/README.md#get-back-in-as-administrator) |
 | A token stopped working | Look at its status under **API tokens**. An expired or revoked token cannot be used again. Add a new one |
 
 ## Not available yet

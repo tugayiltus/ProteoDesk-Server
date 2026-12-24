@@ -3,32 +3,60 @@
 use std::env;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use anyhow::{Context, bail};
+use proteodesk_management::vault::{self, KEY_FILE, Keyring};
 use proteodesk_management::{accept_devices, accept_service, accounts, behind_proxy, limit_books, retention, router};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:21114";
-const USAGE: &str = "usage: proteodesk-management serve | setup-code";
+const USAGE: &str = "usage: proteodesk-management serve | setup-code | recover-admin USER-NAME | secrets-key | reseal-secrets";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
 
-    let command = env::args().nth(1);
-    let command = command.as_deref().context(USAGE)?;
-    if !matches!(command, "serve" | "setup-code") {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    if !matches!(
+        arguments[..],
+        ["serve" | "setup-code" | "secrets-key" | "reseal-secrets"] | ["recover-admin", _]
+    ) {
         bail!(USAGE);
     }
+    if arguments == ["secrets-key"] {
+        println!("{}", vault::new_key()?);
+        return Ok(());
+    }
+    let keyring = match env::var_os(KEY_FILE) {
+        Some(path) => Some(Keyring::read(Path::new(&path)).context(KEY_FILE)?),
+        None => None,
+    };
     let url = env::var("DATABASE_URL").context("DATABASE_URL is not set")?;
     let pool = PgPool::connect(&url).await.context("cannot connect to PostgreSQL")?;
     sqlx::migrate!().run(&pool).await.context("database migration failed")?;
-    if command == "setup-code" {
-        println!("{}", accounts::issue_setup_code(&pool).await?);
-        return Ok(());
+    match arguments[..] {
+        ["setup-code"] => {
+            println!("{}", accounts::issue_setup_code(&pool).await?);
+            return Ok(());
+        }
+        ["recover-admin", username] => {
+            println!("{}", accounts::issue_recovery_code(&pool, username).await?);
+            return Ok(());
+        }
+        ["reseal-secrets"] => {
+            let keyring = keyring.with_context(|| format!("{KEY_FILE} is not set"))?;
+            println!("{} secrets sealed with the new key", keyring.reseal(&pool).await?);
+            return Ok(());
+        }
+        _ => {}
+    }
+    if let Some(keyring) = &keyring {
+        keyring.check(&pool).await.context(KEY_FILE)?;
     }
 
     let listen = env::var("PROTEODESK_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
