@@ -121,7 +121,7 @@ async fn an_old_order_is_not_carried_out(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn an_ended_session_is_not_ordered_but_a_claimed_end_cancels_nothing(pool: PgPool) {
+async fn only_an_end_with_proof_stops_orders(pool: PgPool) {
     let w = world(pool).await;
     w.order().await;
     // This report has no proof.
@@ -130,6 +130,8 @@ async fn an_ended_session_is_not_ordered_but_a_claimed_end_cancels_nothing(pool:
     assert_eq!(w.offered().await.len(), 1);
     assert_eq!(w.row().await["disconnect"], "waiting");
     w.sql("DELETE FROM disconnect_orders").await;
+    assert_eq!(w.order().await.status, StatusCode::ACCEPTED);
+    w.sql("UPDATE disconnect_orders SET confirmed_at = now()").await;
     let reply = w.order().await;
     assert_eq!(
         (reply.status, &reply.body["error"]),

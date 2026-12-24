@@ -18,7 +18,8 @@ type PanelProps = { connection: Connection; username: string; mayDisconnect: boo
 
 /** Opens a connection: its notes, and the end of its session. */
 export function ConnectionPanel({ connection, username, mayDisconnect }: PanelProps) {
-  const isOpen = connection.state === "reached" || connection.state === "started";
+  const hasSession = connection.state !== "refused" && connection.state !== "allowed";
+  const mayRun = connection.disconnect !== "waiting" && connection.disconnect !== "confirmed";
   return (
     <Panel
       title={`Connection to ${connection.device}`}
@@ -38,7 +39,16 @@ export function ConnectionPanel({ connection, username, mayDisconnect }: PanelPr
           {DISCONNECTS[connection.disconnect]}
         </p>
       )}
-      {mayDisconnect && isOpen && connection.disconnect !== "waiting" && <Disconnect id={connection.id} />}
+      {mayDisconnect && hasSession && mayRun && (
+        <>
+          {connection.ended_at && (
+            <p className="text-sm">
+              The device reported the end, but a report is no proof. Disconnect makes sure that the session is over.
+            </p>
+          )}
+          <Disconnect id={connection.id} />
+        </>
+      )}
       <Notes connection={connection} username={username} />
     </Panel>
   );

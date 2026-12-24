@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, FromRow, PgPool};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::http::{ApiError, Page};
@@ -22,6 +23,12 @@ use crate::http::{ApiError, Page};
 const CSV_ROWS: usize = 500;
 /// How long a slow reader may keep a database connection waiting.
 const CSV_WAIT: Duration = Duration::from_secs(30);
+/// The time for a whole file, also when the reader always takes the next part just in time.
+const CSV_TIME: Duration = Duration::from_secs(600);
+/// Each file holds a database connection, and everything else needs some too.
+static CSV_FILES: Semaphore = Semaphore::const_new(3);
+/// How long a new file waits for the end of another one.
+const CSV_QUEUE: Duration = Duration::from_secs(5);
 
 /// Which rows of a log are wanted.
 #[derive(Deserialize)]
@@ -59,10 +66,14 @@ pub async fn page<L: Log>(pool: &PgPool, limit: Option<Uuid>, filter: &Filter, p
 }
 
 /// Sends all rows. A failure breaks the download off, so that a part never looks like the whole file.
-pub fn csv<L: Log>(pool: PgPool, limit: Option<Uuid>, filter: Filter) -> Response {
+pub async fn csv<L: Log>(pool: PgPool, limit: Option<Uuid>, filter: Filter) -> Result<Response, ApiError> {
+    let permit = timeout(CSV_QUEUE, CSV_FILES.acquire()).await.map_err(|_| ApiError::TooManyRequests)?;
+    let permit = permit.map_err(anyhow::Error::from)?;
     let (sender, receiver) = mpsc::channel(1);
     tokio::spawn(async move {
-        if let Err(error) = write::<L>(&pool, limit, &filter, &sender).await {
+        let written = timeout(CSV_TIME, write::<L>(&pool, limit, &filter, &sender)).await;
+        drop(permit);
+        if let Err(error) = written.unwrap_or_else(|late| Err(late.into())) {
             tracing::error!(%error, log = L::NAME, "the file was broken off");
             // Nobody reads this any more after a closed download.
             sender.send(Err(error)).await.ok();
@@ -72,7 +83,7 @@ pub fn csv<L: Log>(pool: PgPool, limit: Option<Uuid>, filter: Filter) -> Respons
         (CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
         (CONTENT_DISPOSITION, format!("attachment; filename=\"{}.csv\"", L::NAME)),
     ];
-    (headers, Body::new(Parts(receiver))).into_response()
+    Ok((headers, Body::new(Parts(receiver))).into_response())
 }
 
 struct Parts(mpsc::Receiver<anyhow::Result<Bytes>>);
@@ -113,13 +124,28 @@ async fn write<L: Log>(pool: &PgPool, limit: Option<Uuid>, filter: &Filter, send
     }
 }
 
-/// A spreadsheet runs a cell that starts like a formula, so such a text gets an apostrophe.
+/// A spreadsheet runs a cell that starts like a formula, so such a text gets an apostrophe. Depending on the
+/// language of the computer it splits the file at another character than the comma, so each part counts.
 fn cell(value: &Value) -> String {
     let text = match value {
         Value::Null => return String::new(),
         Value::String(text) => text.clone(),
+        Value::Number(number) => return format!("\"{number}\""),
         other => other.to_string(),
     };
-    let formula = value.is_string() && text.trim_start().starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠']);
-    format!("\"{}{}\"", if formula { "'" } else { "" }, text.replace('"', "\"\""))
+    let mut cell = String::from("\"");
+    let mut starts = true;
+    for character in text.chars() {
+        match character {
+            ',' | ';' | '\t' | '\r' | '\n' => starts = true,
+            '"' => cell.push('"'),
+            '=' | '+' | '-' | '@' | '＝' | '＋' | '－' | '＠' if starts => {
+                cell.push('\'');
+                starts = false;
+            }
+            other => starts &= other.is_whitespace(),
+        }
+        cell.push(character);
+    }
+    cell + "\""
 }

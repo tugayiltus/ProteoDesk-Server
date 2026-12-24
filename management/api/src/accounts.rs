@@ -198,6 +198,14 @@ async fn insert_user(connection: &mut PgConnection, username: &str, display_name
 const IN_SCOPE: &str = "($1 IS NULL OR u.id IN (SELECT m.user_id FROM user_group_members m \
      JOIN admin_rights r ON r.user_group_id = m.user_group_id WHERE r.user_id = $1 AND r.name = ANY($2)))";
 
+/// Accounts with a group whose members the administrator $1 does not manage. `right` is the parameter with the name of that right.
+fn in_other_group(right: &str) -> String {
+    format!(
+        "EXISTS (SELECT FROM user_group_members m WHERE m.user_id = u.id AND NOT EXISTS (\
+         SELECT FROM admin_rights r WHERE r.user_id = $1 AND r.user_group_id = m.user_group_id AND r.name = {right}))"
+    )
+}
+
 /// Finds an account by its exact user name, if `viewer` can see it. NULL stands for a global administrator.
 pub async fn visible(connection: &mut PgConnection, viewer: Option<Uuid>, username: &str) -> sqlx::Result<Option<(Uuid, String)>> {
     sqlx::query_as(AssertSqlSafe(format!(
@@ -238,8 +246,9 @@ pub async fn list(staff: Staff, State(pool): State<PgPool>, page: Page, Query(fi
     .await?;
     let users: Vec<ListedUser> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT u.*, $1 IS NULL OR (NOT {IS_STAFF} AND EXISTS (SELECT FROM user_group_members m \
-         JOIN admin_rights r ON r.user_group_id = m.user_group_id WHERE m.user_id = u.id AND r.user_id = $1 AND r.name = $5)) AS manageable \
-         FROM users u WHERE {IN_SCOPE} AND ($6 IS NULL OR u.username = $6) ORDER BY u.username LIMIT $3 OFFSET $4"
+         JOIN admin_rights r ON r.user_group_id = m.user_group_id WHERE m.user_id = u.id AND r.user_id = $1 AND r.name = $5) AND NOT {}) AS manageable \
+         FROM users u WHERE {IN_SCOPE} AND ($6 IS NULL OR u.username = $6) ORDER BY u.username LIMIT $3 OFFSET $4",
+        in_other_group("$5")
     )))
     .bind(staff.limit())
     .bind(member_rights())
@@ -261,20 +270,26 @@ pub async fn list(staff: Staff, State(pool): State<PgPool>, page: Page, Query(fi
 }
 
 /// Locks an account that this administrator may manage. An account outside their groups
-/// looks like one that does not exist.
+/// looks like one that does not exist, and one that is also in another group is not theirs to change.
 async fn lock_managed(connection: &mut PgConnection, staff: &Staff, id: Uuid) -> Result<User, ApiError> {
     let user = lock_user(connection, id).await?;
-    let (in_scope, is_staff): (bool, bool) = sqlx::query_as(AssertSqlSafe(format!("SELECT {IN_SCOPE}, {IS_STAFF} FROM users u WHERE u.id = $3")))
-        .bind(staff.limit())
-        .bind([Right::ManageMembers.name()])
-        .bind(id)
-        .fetch_one(connection)
-        .await?;
+    let (in_scope, is_staff, is_shared): (bool, bool, bool) = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {IN_SCOPE}, {IS_STAFF}, {} FROM users u WHERE u.id = $3",
+        in_other_group("ANY($2)")
+    )))
+    .bind(staff.limit())
+    .bind([Right::ManageMembers.name()])
+    .bind(id)
+    .fetch_one(connection)
+    .await?;
     if !in_scope {
         return Err(ApiError::NotFound);
     }
     if staff.limit().is_some() && is_staff {
         return Err(ApiError::Forbidden("Only a global administrator can change an administrator"));
+    }
+    if staff.limit().is_some() && is_shared {
+        return Err(ApiError::Forbidden("This account is also in a group that you do not manage"));
     }
     Ok(user)
 }
@@ -344,18 +359,14 @@ pub async fn invite_again(staff: Staff, State(pool): State<PgPool>, Path(id): Pa
     if user.password_hash.is_some() {
         return Err(ApiError::Conflict("This account already has a password"));
     }
-    // Whoever holds the code can become this account and use the access of all its groups,
-    // its devices and its address books.
+    // Whoever holds the code can become this account and use its devices and address books.
     let covered: bool = sqlx::query_scalar(
-        "SELECT $1 IS NULL OR NOT EXISTS (SELECT FROM user_group_members m WHERE m.user_id = $2 AND NOT EXISTS (\
-         SELECT FROM admin_rights r WHERE r.user_id = $1 AND r.user_group_id = m.user_group_id AND r.name = $3)) \
-         AND NOT EXISTS (SELECT FROM devices WHERE owner_id = $2) \
+        "SELECT $1 IS NULL OR NOT EXISTS (SELECT FROM devices WHERE owner_id = $2) \
          AND NOT EXISTS (SELECT FROM address_books WHERE owner_id = $2) \
          AND NOT EXISTS (SELECT FROM address_book_shares WHERE user_id = $2)",
     )
     .bind(staff.limit())
     .bind(user.id)
-    .bind(Right::ManageMembers.name())
     .fetch_one(&mut *transaction)
     .await?;
     if !covered {

@@ -407,6 +407,39 @@ async fn a_member_manager_manages_ordinary_members_only(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn an_account_that_is_also_in_another_group_is_not_changed_by_a_member_manager(pool: PgPool) {
+    let w = world(&pool).await;
+    let ada = w.ada_with(&["manage_members"]).await;
+    let ben = format!("/users/{}", w.ben);
+    let sessions = format!("{ben}/sessions");
+    let in_sales = format!("/user-groups/{}/members/{}", w.sales, w.ben);
+    put(&w.root, &in_sales, Value::Null).await;
+
+    // Neither the own order nor one of a global administrator is changed.
+    for disabled in [true, false] {
+        assert_eq!(w.root.call(Method::PATCH, &ben, json!({ "disabled": !disabled })).await.status, StatusCode::OK);
+        assert_eq!(
+            ada.call(Method::PATCH, &ben, json!({ "disabled": disabled })).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(remove(&ada, &sessions).await, StatusCode::FORBIDDEN);
+    let listed = ada.get("/users?username=ben").await.body["items"][0].clone();
+    assert_eq!((&listed["username"], &listed["manageable"]), (&json!("ben"), &json!(false)));
+    assert_eq!(w.root.get("/users?username=ben").await.body["items"][0]["manageable"], json!(true));
+
+    // The right in the other group is needed as well, not only any right.
+    let rights = format!("/user-groups/{}/rights/{}", w.sales, w.ada);
+    for (right, status) in [("view_members", StatusCode::FORBIDDEN), ("manage_members", StatusCode::NO_CONTENT)] {
+        put(&w.root, &rights, json!({ "rights": [right] })).await;
+        assert_eq!(remove(&ada, &sessions).await, status, "{right}");
+    }
+    put(&w.root, &rights, json!({ "rights": [] })).await;
+    assert_eq!(remove(&w.root, &in_sales).await, StatusCode::NO_CONTENT);
+    assert_eq!(remove(&ada, &sessions).await, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test]
 async fn a_member_manager_creates_accounts_only_in_that_group(pool: PgPool) {
     let w = world(&pool).await;
     let ada = w.ada_with(&["manage_members"]).await;

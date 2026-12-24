@@ -108,6 +108,8 @@ Only administrators can do this, and only the ProteoDesk client supports it. The
 
 Expected result: within a few seconds the console shows **The device confirmed the end of the session**. The device has 60 seconds to answer. After that the order expires, and a device that comes back later does not carry it out. A device with a stock client shows that it does not support this.
 
+The status **Ended** comes from a report without proof. If you doubt it, open the connection and select **Disconnect** all the same. The device then confirms that the session is over.
+
 ## Read the logs
 
 | Page | Shows |
@@ -119,7 +121,7 @@ Expected result: within a few seconds the console shows **The device confirmed t
 
 A device reports a file transfer when it starts. The log does not show whether it succeeded. A transfer of a single file shows its path, but no name in the list of files.
 
-**Download CSV** saves all rows that the filter leaves. The file has the same rows as the list.
+**Download CSV** saves all rows that the filter leaves. The file has the same rows as the list. An apostrophe before `=`, `+`, `-` or `@` keeps a spreadsheet from running the text as a formula. Three files can be written at the same time, each for at most 10 minutes. When a download is refused with **Too many attempts**, try again later.
 
 Connections, file transfers and alarms are deleted after 180 days. To change this, open **Administration log**, enter 7 to 3650 days under **Retention** and select **Set days**. A shorter time deletes older records within an hour, and they cannot be brought back. The administration log itself is never deleted.
 
@@ -183,6 +185,8 @@ Choose the mode and select **Save policy**. With **None, the next level counts**
 | **See members** | See the accounts of the group |
 | **Manage members** | Invite people into the group and disable, enable or sign out its members |
 | **Assign devices** | Put devices of members into the device groups that this user group may use |
+
+An account that is also in a group which this administrator does not manage can be removed from the own group, but only a global administrator, or someone with **Manage members** in all its groups, can disable, enable or sign it out.
 
 A group administrator sees only the pages and entries for these rights. Clear all rights to end the access.
 

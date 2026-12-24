@@ -361,18 +361,21 @@ async fn a_file_holds_the_rows_of_the_list(options: PgPoolOptions, server: PgCon
 #[sqlx::test]
 async fn a_spreadsheet_runs_no_cell(pool: PgPool) {
     let w = world(pool).await;
-    for path in ["=1+1", " +1", "@SUM(A1)", "-1", "＝1", "/a \"b\", c", "/plain=1"] {
+    for path in ["=1+1", " +1", "@SUM(A1)", "-1", "＝1", "/a \"b\", c", "/plain=1", "/a;=1+1", "/a,\"@b"] {
         w.send("file", &transfer("ben", 0, path)).await;
     }
     let (_, file) = download(&w.root, "/files.csv").await;
     for cell in [
         "\"'=1+1\"",
-        "\"' +1\"",
+        "\" '+1\"",
         "\"'@SUM(A1)\"",
         "\"'-1\"",
         "\"'＝1\"",
         "\"/a \"\"b\"\", c\"",
         "\"/plain=1\"",
+        // The program may split at another character than the comma.
+        "\"/a;'=1+1\"",
+        "\"/a,\"\"'@b\"",
     ] {
         assert!(file.contains(&format!(",{cell},")), "{cell} in {file}");
     }

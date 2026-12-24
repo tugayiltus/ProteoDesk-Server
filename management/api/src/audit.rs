@@ -76,6 +76,6 @@ pub async fn list(_: Admin, State(pool): State<PgPool>, page: Page, filter: Want
     logs::page::<Row>(&pool, None, &filter, &page).await
 }
 
-pub async fn file(_: Admin, State(pool): State<PgPool>, filter: Wanted) -> Response {
-    logs::csv::<Row>(pool, None, filter.0)
+pub async fn file(_: Admin, State(pool): State<PgPool>, filter: Wanted) -> Result<Response, ApiError> {
+    logs::csv::<Row>(pool, None, filter.0).await
 }

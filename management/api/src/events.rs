@@ -2,7 +2,7 @@
 //! only for a known session or device. A transfer is reported when it starts, and nothing tells how it ended.
 
 use axum::extract::State;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::{Json, body::Bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -263,6 +263,6 @@ pub async fn list<L: Log>(staff: Staff, State(pool): State<PgPool>, page: Page, 
 }
 
 /// All rows of a log of devices as a file.
-pub async fn file<L: Log>(staff: Staff, State(pool): State<PgPool>, filter: Wanted) -> Response {
-    logs::csv::<L>(pool, staff.limit(), filter.0).into_response()
+pub async fn file<L: Log>(staff: Staff, State(pool): State<PgPool>, filter: Wanted) -> Result<Response, ApiError> {
+    logs::csv::<L>(pool, staff.limit(), filter.0).await
 }

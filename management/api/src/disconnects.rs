@@ -13,7 +13,8 @@ use crate::sessions::Admin;
 
 const ORDER_SECONDS: i32 = 60;
 
-/// Orders the end of all sessions of a connection that still run.
+/// Orders the end of all sessions of a connection. Only a confirmed order proves an end: anyone who knows
+/// the ID and the UUID of the device can report one, and a session that runs on must stay within reach.
 pub async fn order(admin: Admin, State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     let (device, verified): (String, bool) = sqlx::query_as(
@@ -27,10 +28,13 @@ pub async fn order(admin: Admin, State(pool): State<PgPool>, Path(id): Path<Uuid
     if !verified {
         return Err(ApiError::Conflict("Not supported by this client"));
     }
-    let open: Vec<i64> = sqlx::query_scalar("SELECT id FROM connection_sessions WHERE connection_id = $1 AND ended_at IS NULL FOR UPDATE")
-        .bind(id)
-        .fetch_all(&mut *transaction)
-        .await?;
+    let open: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM connection_sessions WHERE connection_id = $1 \
+         AND NOT EXISTS (SELECT FROM disconnect_orders WHERE session_id = id AND confirmed_at IS NOT NULL) FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_all(&mut *transaction)
+    .await?;
     if open.is_empty() {
         return Err(ApiError::Conflict("The session has already ended"));
     }

@@ -119,6 +119,13 @@ test("a control role opens a device, a disabled device stays closed and the log 
   await dialog.getByRole("button", { name: "Save note" }).click();
   await expect(dialog.getByRole("listitem")).toContainText(`${ADMIN.username}, `);
   await expect(dialog.getByRole("listitem")).toContainText("Printer repaired");
+  // Anyone who knows the device can report an end, so the session stays within reach.
+  expect((await request.post("/api/audit/conn", { data: { ...report, action: "close" } })).status()).toBe(200);
+  await page.reload();
+  await expect(records.nth(1)).toContainText("Ended");
+  await records.nth(1).getByRole("button", { name: /^Open/ }).click();
+  await expect(dialog).toContainText("a report is no proof");
+  await expect(dialog.getByRole("button", { name: "Disconnect" })).toBeEnabled();
   await expectAccessible(page);
   await page.keyboard.press("Escape");
 
