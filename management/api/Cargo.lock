@@ -1139,6 +1139,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "getrandom 0.4.4",
+ "http-body",
  "http-body-util",
  "serde",
  "serde_json",

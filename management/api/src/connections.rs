@@ -1,18 +1,18 @@
 //! The connection log: decisions from `admission`, with the start and end that the device reports.
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::devices::{MAX_ID_BYTES, MAX_UUID_BYTES, usable};
-use crate::http::{ApiError, Page};
-use crate::sessions::Admin;
+use crate::devices::{self, MAX_ID_BYTES, MAX_UUID_BYTES, usable};
+use crate::events;
+use crate::http::ApiError;
+use crate::logs::Log;
 
 #[derive(Deserialize)]
 struct Report {
@@ -34,8 +34,8 @@ struct Report {
 pub async fn report(State(pool): State<PgPool>, Path(kind): Path<String>, body: Bytes) -> Result<StatusCode, ApiError> {
     match kind.as_str() {
         "conn" => {}
-        // Not stored. The client would send them again after an error.
-        "file" | "alarm" => return Ok(StatusCode::OK),
+        "file" => return events::store_file(&pool, &body).await.map(|()| StatusCode::OK),
+        "alarm" => return events::store_alarm(&pool, &body).await.map(|()| StatusCode::OK),
         _ => return Err(ApiError::NotFound),
     }
     let report: Report = serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest("The request body is not valid"))?;
@@ -83,7 +83,7 @@ async fn store(pool: &PgPool, report: &Report) -> sqlx::Result<()> {
 }
 
 #[derive(FromRow, Serialize)]
-struct Row {
+pub struct Row {
     id: Uuid,
     #[serde(with = "time::serde::rfc3339")]
     decided_at: OffsetDateTime,
@@ -102,23 +102,49 @@ struct Row {
     started_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
     ended_at: Option<OffsetDateTime>,
+    /// The latest order to end the session: waiting, confirmed or expired.
+    disconnect: Option<String>,
+    /// As author, text and time.
+    notes: Value,
 }
 
-pub async fn list(_: Admin, State(pool): State<PgPool>, page: Page) -> Result<Json<Value>, ApiError> {
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM connections").fetch_one(&pool).await?;
-    let items: Vec<Row> = sqlx::query_as(
-        "SELECT c.id, c.decided_at, c.username AS user, c.rustdesk_id AS device, c.address, c.connection_type, c.transport, c.allowed, c.reason, \
-         c.roles, c.forbidden, c.attempts, s.started_at, CASE WHEN s.open = 0 THEN s.ended_at END AS ended_at, \
-         CASE WHEN NOT c.allowed THEN 'refused' WHEN s.sessions = 0 THEN 'allowed' \
-         WHEN s.started_at IS NULL THEN CASE WHEN s.open > 0 THEN 'reached' ELSE 'not_authorized' END \
-         WHEN s.running > 0 THEN 'started' ELSE 'ended' END AS state \
-         FROM connections c CROSS JOIN LATERAL (SELECT count(*) AS sessions, min(authorized_at) AS started_at, max(ended_at) AS ended_at, \
-         count(*) FILTER (WHERE ended_at IS NULL) AS open, count(*) FILTER (WHERE authorized_at IS NOT NULL AND ended_at IS NULL) AS running \
-         FROM connection_sessions WHERE connection_id = c.id) s ORDER BY c.decided_at DESC, c.id LIMIT $1 OFFSET $2",
-    )
-    .bind(page.limit)
-    .bind(page.offset)
-    .fetch_all(&pool)
-    .await?;
-    Ok(Json(json!({ "total": total, "items": items })))
+impl Log for Row {
+    const NAME: &'static str = "connections";
+    const COLUMNS: &'static [&'static str] = &[
+        "decided_at",
+        "user",
+        "device",
+        "address",
+        "connection_type",
+        "transport",
+        "state",
+        "reason",
+        "roles",
+        "forbidden",
+        "attempts",
+        "started_at",
+        "ended_at",
+        "disconnect",
+        "notes",
+        "id",
+    ];
+
+    fn statement() -> String {
+        format!(
+            "SELECT c.id, c.decided_at, c.username AS user, c.rustdesk_id AS device, c.address, c.connection_type, c.transport, c.allowed, c.reason, \
+             c.roles, c.forbidden, c.attempts, s.started_at, CASE WHEN s.open = 0 THEN s.ended_at END AS ended_at, \
+             CASE WHEN NOT c.allowed THEN 'refused' WHEN s.sessions = 0 THEN 'allowed' \
+             WHEN s.started_at IS NULL THEN CASE WHEN s.open > 0 THEN 'reached' ELSE 'not_authorized' END \
+             WHEN s.running > 0 THEN 'started' ELSE 'ended' END AS state, \
+             (SELECT CASE WHEN o.confirmed_at IS NOT NULL THEN 'confirmed' WHEN o.expires_at > now() THEN 'waiting' ELSE 'expired' END \
+             FROM disconnect_orders o JOIN connection_sessions s ON s.id = o.session_id WHERE s.connection_id = c.id ORDER BY s.id DESC LIMIT 1) AS disconnect, \
+             (SELECT coalesce(jsonb_agg(jsonb_build_object('author', author_name, 'text', text, 'changed_at', changed_at) ORDER BY changed_at), '[]') \
+             FROM connection_notes WHERE connection_id = c.id) AS notes \
+             FROM connections c CROSS JOIN LATERAL (SELECT count(*) AS sessions, min(authorized_at) AS started_at, max(ended_at) AS ended_at, \
+             count(*) FILTER (WHERE ended_at IS NULL) AS open, count(*) FILTER (WHERE authorized_at IS NOT NULL AND ended_at IS NULL) AS running \
+             FROM connection_sessions WHERE connection_id = c.id) s \
+             WHERE {} AND ($2::text IS NULL OR c.rustdesk_id = $2) ORDER BY c.decided_at DESC, c.id",
+            devices::in_scope("c.device_id")
+        )
+    }
 }

@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::audit::{self, Event};
 use crate::devices::{MAX_ID_BYTES, usable};
 use crate::http::ApiError;
-use crate::{secrets, sessions};
+use crate::{secrets, sessions, updates};
 
 const CONTEXT: &str = "proteodesk-device-proof-v1";
 const CHALLENGE_SECONDS: i32 = 60;
@@ -60,10 +60,10 @@ pub async fn challenge(address: Option<Extension<PublicAddress>>, State(pool): S
     Ok(Json(json!({ "challenge": challenge })))
 }
 
-/// Answers an authorized device. There are no update policies before F4.
+/// Answers an authorized device from its update policy.
 pub async fn update_check(State(pool): State<PgPool>, request: DeviceRequest) -> Result<Json<Value>, ApiError> {
-    request.prove(&pool, "update-check").await?;
-    Ok(Json(json!({ "updates": "disabled" })))
+    let device = request.prove(&pool, "update-check").await?;
+    updates::answer(&pool, device).await
 }
 
 /// A request that has to prove which device it comes from. Nothing in it counts before `prove`.

@@ -28,7 +28,12 @@ const PAGES = [
   { href: "/device-groups", label: "Device groups", allowed: oneOf(DEVICE_RIGHTS) },
   { href: "/control-roles", label: "Control roles", allowed: () => false },
   { href: "/strategies", label: "Strategies", allowed: () => false },
-  { href: "/connections", label: "Connections", allowed: () => false },
+  { href: "/updates", label: "Updates", allowed: oneOf(DEVICE_RIGHTS) },
+  { href: "/version-history", label: "Version history", allowed: oneOf(DEVICE_RIGHTS) },
+  { href: "/connections", label: "Connections", allowed: oneOf(DEVICE_RIGHTS) },
+  { href: "/files", label: "File transfers", allowed: oneOf(DEVICE_RIGHTS) },
+  { href: "/alarms", label: "Alarms", allowed: oneOf(DEVICE_RIGHTS) },
+  { href: "/audit", label: "Administration log", allowed: () => false },
   { href: "/address-books", label: "Address books", allowed: (session: Session) => session.address_books },
   { href: "/tokens", label: "API tokens", allowed: () => false },
 ] as const;

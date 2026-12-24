@@ -44,7 +44,7 @@ fn refused() -> Answer {
 }
 
 fn accepted() -> Answer {
-    (StatusCode::OK, json!({ "updates": "disabled" }))
+    (StatusCode::OK, json!({ "updates": "disabled", "mode": "disabled" }))
 }
 
 #[sqlx::test]

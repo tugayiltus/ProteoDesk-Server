@@ -11,13 +11,19 @@ mod control_roles;
 mod device_ids;
 mod device_proof;
 mod devices;
+mod disconnects;
 mod enrollment;
+mod events;
 mod groups;
 mod http;
+mod logs;
+mod notes;
+pub mod retention;
 mod secrets;
 mod sessions;
 mod shared_books;
 mod strategies;
+mod updates;
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -71,6 +77,14 @@ pub fn router(pool: PgPool) -> Router {
         .route("/devices/{id}/ids", get(device_ids::list).post(device_ids::request))
         .route("/devices/{id}/ids/{rustdesk_id}", delete(device_ids::free))
         .route("/devices/{id}/strategy", get(strategies::of_device).put(strategies::assign_to_device))
+        .route("/update-policy", get(updates::global).put(updates::set_global))
+        .route("/device-groups/{id}/update-policy", get(updates::of_group).put(updates::set_for_group))
+        .route("/devices/{id}/update-policy", get(updates::of_device).put(updates::set_for_device))
+        .route("/updates/expected", get(updates::expected).put(updates::expect))
+        .route("/updates/devices", get(updates::installed))
+        .route("/updates/versions", get(updates::versions))
+        .route("/updates/history", get(events::list::<updates::VersionRow>))
+        .route("/updates/history.csv", get(events::file::<updates::VersionRow>))
         .route("/devices", get(devices::list))
         .route("/devices/{id}", patch(devices::update))
         .route("/address-books", get(shared_books::list).post(shared_books::create))
@@ -83,7 +97,16 @@ pub fn router(pool: PgPool) -> Router {
         .route("/tokens", get(api_tokens::list).post(api_tokens::create))
         .route("/tokens/{id}", delete(api_tokens::revoke))
         .route("/audit", get(audit::list))
-        .route("/connections", get(connections::list));
+        .route("/audit.csv", get(audit::file))
+        .route("/connections", get(events::list::<connections::Row>))
+        .route("/connections.csv", get(events::file::<connections::Row>))
+        .route("/connections/{id}/note", put(notes::write))
+        .route("/connections/{id}/disconnect", post(disconnects::order))
+        .route("/log-retention", get(retention::show).put(retention::set))
+        .route("/files", get(events::list::<events::FileRow>))
+        .route("/files.csv", get(events::file::<events::FileRow>))
+        .route("/alarms", get(events::list::<events::AlarmRow>))
+        .route("/alarms.csv", get(events::file::<events::AlarmRow>));
     let client = Router::new()
         .route("/login-options", get(client::login_options))
         .route("/login", post(client::login))

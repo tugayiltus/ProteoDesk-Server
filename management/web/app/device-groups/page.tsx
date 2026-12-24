@@ -9,6 +9,7 @@ import { ErrorMessage } from "@/components/message";
 import { AssignedStrategy } from "@/components/strategy";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AssignedPolicy } from "@/components/update-policy";
 import { api, type DeviceGroup, type Session } from "@/lib/api";
 import { useRefresh } from "@/lib/use-refresh";
 
@@ -129,6 +130,12 @@ function GroupDetails({ group }: { group: DeviceGroup }) {
         </fieldset>
       )}
       <AssignedStrategy target={`device-groups/${group.id}`} />
+      <section aria-labelledby={`${group.id}-updates`} className="grid gap-2">
+        <h3 id={`${group.id}-updates`} className="text-sm font-medium">
+          Updates
+        </h3>
+        <AssignedPolicy target={`/device-groups/${group.id}`} />
+      </section>
       <ErrorMessage error={access.error ?? connect.error ?? userGroups.error ?? roles.error} />
       <Delete
         noun="group"

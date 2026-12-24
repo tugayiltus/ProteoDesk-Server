@@ -20,10 +20,12 @@ use crate::api_tokens::ApiToken;
 use crate::audit::{self, Event};
 use crate::client::{Caller, ClientPage};
 use crate::device_ids;
+use crate::disconnects;
 use crate::groups;
 use crate::http::{ApiError, Input, Page};
 use crate::sessions::Staff;
 use crate::strategies;
+use crate::updates;
 
 pub const MAX_ID_BYTES: usize = 64;
 pub const MAX_UUID_BYTES: usize = 256;
@@ -38,8 +40,8 @@ pub fn usable(value: &str, max_bytes: usize) -> bool {
 }
 
 /// Makes reported text safe to store and show.
-fn clean(value: &str) -> String {
-    value.chars().filter(|c| !c.is_control()).take(MAX_INFO_CHARS).collect()
+pub fn clean(value: &str, max_chars: usize) -> String {
+    value.chars().filter(|c| !c.is_control()).take(max_chars).collect()
 }
 
 /// Adds a device unless its ID is known or kept for another device, and tells whether it did.
@@ -55,8 +57,8 @@ pub async fn insert(connection: &mut PgConnection, owner: Uuid, rustdesk_id: &st
     .bind(rustdesk_id)
     .bind(uuid)
     .bind(owner)
-    .bind(clean(hostname))
-    .bind(clean(os))
+    .bind(clean(hostname, MAX_INFO_CHARS))
+    .bind(clean(os, MAX_INFO_CHARS))
     .execute(connection)
     .await?;
     Ok(added.rows_affected() > 0)
@@ -104,21 +106,26 @@ pub async fn sysinfo(State(pool): State<PgPool>, body: Bytes) -> Result<&'static
     if !usable(&info.id, MAX_ID_BYTES) || !usable(&info.uuid, MAX_UUID_BYTES) {
         return Ok("ID_NOT_FOUND");
     }
-    let updated = sqlx::query(
+    let version = clean(&info.version, MAX_INFO_CHARS);
+    let mut transaction = pool.begin().await?;
+    let device: Option<Uuid> = sqlx::query_scalar(
         "UPDATE devices SET hostname = $3, os = $4, os_user = $5, version = $6, cpu = $7, memory = $8, last_seen_at = now() \
-         WHERE rustdesk_id = $1 AND uuid = $2",
+         WHERE rustdesk_id = $1 AND uuid = $2 RETURNING id",
     )
     .bind(&info.id)
     .bind(&info.uuid)
-    .bind(clean(&info.hostname))
-    .bind(clean(&info.os))
-    .bind(clean(&info.username))
-    .bind(clean(&info.version))
-    .bind(clean(&info.cpu))
-    .bind(clean(&info.memory))
-    .execute(&pool)
+    .bind(clean(&info.hostname, MAX_INFO_CHARS))
+    .bind(clean(&info.os, MAX_INFO_CHARS))
+    .bind(clean(&info.username, MAX_INFO_CHARS))
+    .bind(&version)
+    .bind(clean(&info.cpu, MAX_INFO_CHARS))
+    .bind(clean(&info.memory, MAX_INFO_CHARS))
+    .fetch_optional(&mut *transaction)
     .await?;
-    Ok(if updated.rows_affected() == 0 { "ID_NOT_FOUND" } else { "SYSINFO_UPDATED" })
+    let Some(device) = device else { return Ok("ID_NOT_FOUND") };
+    updates::installed_now(&mut transaction, device, &version).await?;
+    transaction.commit().await?;
+    Ok("SYSINFO_UPDATED")
 }
 
 #[derive(Deserialize)]
@@ -137,7 +144,10 @@ pub async fn heartbeat(State(pool): State<PgPool>, body: Bytes) -> Result<Json<V
             .execute(&pool)
             .await?;
         // Without proof this only says that something waits, never what (ADR-0012).
-        if strategies::waiting(&pool, &beat.id, &beat.uuid).await? || device_ids::waiting(&pool, &beat.id, &beat.uuid).await? {
+        if disconnects::waiting(&pool, &beat.id, &beat.uuid).await?
+            || strategies::waiting(&pool, &beat.id, &beat.uuid).await?
+            || device_ids::waiting(&pool, &beat.id, &beat.uuid).await?
+        {
             return Ok(Json(json!({ "proteodesk_pending": true })));
         }
     }
@@ -170,6 +180,15 @@ fn assignable() -> String {
     format!(
         "($1 IS NULL OR ((d.owner_id = $1 OR NOT {IS_STAFF}) AND EXISTS (SELECT FROM user_group_members m \
          JOIN admin_rights r ON r.user_group_id = m.user_group_id WHERE m.user_id = d.owner_id AND r.user_id = $1 AND r.name = 'assign_devices')))"
+    )
+}
+
+/// Limits rows that name a device in `column` to the devices of the group administrator or NULL in `$1`.
+/// Rows of deleted devices are left to global administrators.
+pub fn in_scope(column: &str) -> String {
+    format!(
+        "($1::uuid IS NULL OR {column} IN (SELECT d.id FROM devices d JOIN users u ON u.id = d.owner_id WHERE {}))",
+        assignable()
     )
 }
 

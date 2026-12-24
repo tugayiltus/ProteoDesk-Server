@@ -17,6 +17,7 @@ use crate::accounts;
 use crate::audit::{self, Event};
 use crate::device_ids;
 use crate::device_proof::DeviceRequest;
+use crate::disconnects;
 use crate::http::{ApiError, Input, Page};
 use crate::sessions::Admin;
 
@@ -515,12 +516,13 @@ pub async fn pending(State(pool): State<PgPool>, request: DeviceRequest) -> Resu
         .execute(&mut *transaction)
         .await?;
     let id_change = device_ids::offer(&mut transaction, device, request.named_id()).await?;
+    let disconnects = disconnects::offer(&mut transaction, device).await?;
     let effective = effective(&mut transaction, device).await?;
     let last = delivery(&mut transaction, device).await?;
     let known = last.as_ref().map_or((None, None), |last| (last.strategy_id, last.strategy_revision));
     if known == (effective.strategy_id, effective.strategy_revision) {
         let waiting = last.filter(|last| last.applied_revision != Some(last.revision));
-        return Ok(answer(waiting.map(|last| (last.revision, last.options.0)), id_change));
+        return Ok(answer(waiting.map(|last| (last.revision, last.options.0)), id_change, &disconnects));
     }
     let options = next_options(effective.options.map(|options| options.0).unwrap_or_default(), last.as_ref());
     let revision: i64 = sqlx::query_scalar(
@@ -535,12 +537,12 @@ pub async fn pending(State(pool): State<PgPool>, request: DeviceRequest) -> Resu
     .fetch_one(&mut *transaction)
     .await?;
     transaction.commit().await?;
-    Ok(answer(Some((revision, options)), id_change))
+    Ok(answer(Some((revision, options)), id_change, &disconnects))
 }
 
-fn answer(strategy: Option<(i64, Options)>, id_change: Option<Value>) -> Json<Value> {
+fn answer(strategy: Option<(i64, Options)>, id_change: Option<Value>, disconnects: &[Value]) -> Json<Value> {
     let strategy = strategy.map(|(revision, options)| json!({ "revision": revision, "options": options }));
-    Json(json!({ "strategy": strategy, "id_change": id_change }))
+    Json(json!({ "strategy": strategy, "id_change": id_change, "disconnects": disconnects }))
 }
 
 /// Exactly one of the two.
@@ -549,6 +551,7 @@ fn answer(strategy: Option<(i64, Options)>, id_change: Option<Value>) -> Json<Va
 struct Report {
     strategy: Option<StrategyReport>,
     id_change: Option<device_ids::Report>,
+    disconnect: Option<disconnects::Report>,
 }
 
 #[derive(Deserialize)]
@@ -565,11 +568,18 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
         Ok(Report {
             strategy: Some(report),
             id_change: None,
+            disconnect: None,
         }) => store(&pool, device, &report).await,
         Ok(Report {
             strategy: None,
             id_change: Some(report),
+            disconnect: None,
         }) => device_ids::finish(&pool, device, &report).await,
+        Ok(Report {
+            strategy: None,
+            id_change: None,
+            disconnect: Some(report),
+        }) => disconnects::confirm(&pool, device, &report).await,
         _ => Err(INVALID_REPORT),
     }
 }

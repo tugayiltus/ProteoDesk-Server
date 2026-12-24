@@ -107,6 +107,11 @@ test("an administrator who only assigns devices starts on the devices page", asy
   await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveText([
     "Devices",
     "Device groups",
+    "Updates",
+    "Version history",
+    "Connections",
+    "File transfers",
+    "Alarms",
   ]);
   await expect(page.getByText("Page 1 of 1, 0 devices")).toBeVisible();
 });

@@ -5,7 +5,7 @@
 | Audience | Server operators |
 | Status | Baseline. ProteoDesk has no server release yet |
 | Tested | Stock RustDesk server 1.1.16 containers with stock client 1.5.5, Linux arm64, on an isolated network. Management API and console: macOS arm64 with PostgreSQL 17 and Caddy 2 |
-| Last verified | 2026-12-23 |
+| Last verified | 2026-12-24 |
 
 This repository starts from the RustDesk server source. Today it provides the stock ID server `hbbs` and relay server `hbbr`. A first version of the management API and the web console can be built from source. There is no ProteoDesk installer yet.
 
@@ -100,6 +100,8 @@ The audit log holds who created, shared, renamed or deleted a shared address boo
 
 The audit log cannot be changed through the API. The database owner can still remove that protection, so limit who has the database password.
 
+The API deletes connections, file transfers and alarms after 180 days, once an hour while it runs. An administrator changes this time in the [console](../web/README.md#read-the-logs). It never deletes the log of administrators, so watch the size of the database.
+
 ## Let the server decide who may connect
 
 The changed `hbbs` in this repository can ask the management API before every connection. The API decides from the owner, the groups and the control roles, see [who may connect](../web/README.md#decide-who-may-connect). Without the two settings below, `hbbs` asks nobody and works like the stock server.
@@ -179,6 +181,6 @@ A server for real use needs a host name with a trusted certificate. That setup h
 
 ## Not available yet
 
-Centralized update management is planned. Nothing checks for or installs ProteoDesk updates today. The stock `hbbs` source asks `api.rustdesk.com` for a new version at start and once a day, and only logs the answer. In the isolated test, without internet access, `hbbs` worked normally.
+The console keeps update policies and shows installed versions, see the [web guide](../web/README.md#plan-updates). Nothing checks for or installs ProteoDesk updates today. The stock `hbbs` source asks `api.rustdesk.com` for a new version at start and once a day, and only logs the answer. In the isolated test, without internet access, `hbbs` worked normally.
 
 TLS with a trusted certificate, a reverse proxy on Linux, public network ports, health checks, backup and restore, upgrade and rollback have no tested ProteoDesk procedure. For stock server options see [environment variables](../../environment-variables.md).

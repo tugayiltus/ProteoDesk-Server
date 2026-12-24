@@ -62,6 +62,89 @@ const CONNECTION = z.object({
   state: z.enum(["refused", "allowed", "reached", "not_authorized", "started", "ended"]),
   started_at: z.string().nullable(),
   ended_at: z.string().nullable(),
+  disconnect: z.enum(["waiting", "confirmed", "expired"]).nullable(),
+  notes: z.array(z.object({ author: z.string(), text: z.string(), changed_at: z.string() })),
+});
+const FILE_EVENT = z.object({
+  id: z.number(),
+  at: z.string(),
+  device: z.string(),
+  user: z.string().nullable(),
+  direction: z.enum(["from_device", "to_device"]),
+  path: z.string(),
+  file_count: z.number(),
+  files: z.array(z.tuple([z.string(), z.number()])),
+  session_ended_at: z.string().nullable(),
+});
+const ALARM = z.object({
+  id: z.number(),
+  first_at: z.string(),
+  last_at: z.string(),
+  count: z.number(),
+  device: z.string(),
+  kind: z.enum([
+    "address_not_allowed",
+    "id_not_allowed",
+    "thirty_attempts",
+    "six_attempts_in_a_minute",
+    "attempts_from_one_network",
+    "terminal_sign_in_attempts",
+    "parallel_terminal_sign_ins",
+    "outside_the_session",
+    "unknown",
+  ]),
+  peer_id: z.string(),
+  peer_name: z.string(),
+  address: z.string(),
+  message: z.string(),
+});
+const AUDIT_EVENT = z.object({
+  id: z.number(),
+  at: z.string(),
+  actor: z.string(),
+  action: z.string(),
+  target: z.string(),
+  changes: z.unknown(),
+});
+const RETENTION = z.object({ days: z.number() });
+const CHANNEL = z.enum(["stable", "beta", "preview"]);
+const SIMPLE_MODE = z.enum(["automatic", "approval", "manual", "security_only", "disabled"]);
+const MODE = z.enum([...SIMPLE_MODE.options, "scheduled", "staged", "pinned"]);
+const UPDATE_POLICY = z.object({
+  channel: CHANNEL,
+  rule: z.discriminatedUnion("mode", [
+    z.object({ mode: SIMPLE_MODE }),
+    /** The days count from Monday as 1. The times are in UTC. */
+    z.object({ mode: z.literal("scheduled"), days: z.array(z.number()), from: z.string(), to: z.string() }),
+    z.object({
+      mode: z.literal("staged"),
+      pilot_group_id: z.string(),
+      percent: z.number(),
+      max_failures: z.number(),
+    }),
+    z.object({ mode: z.literal("pinned"), version: z.string() }),
+  ]),
+});
+const ASSIGNED_POLICY = z.object({ policy: UPDATE_POLICY.nullable() });
+const EXPECTED = z.object({ version: z.string().nullable() });
+const INSTALLED = z.object({
+  id: z.string(),
+  rustdesk_id: z.string(),
+  os: z.string(),
+  device_group: z.string().nullable(),
+  version: z.string(),
+  state: z.enum(["current", "outdated", "unknown"]),
+  mode: MODE,
+  source: z.enum(["device", "device_group", "global"]),
+  last_seen_at: z.string(),
+});
+const VERSION = z.object({ version: z.string(), devices: z.number(), outdated: z.number() });
+const VERSION_CHANGE = z.object({
+  id: z.number(),
+  at: z.string(),
+  device: z.string(),
+  version: z.string(),
+  previous: z.string().nullable(),
 });
 const DEVICE = z.object({
   id: z.string(),
@@ -155,6 +238,17 @@ export type Device = z.infer<typeof DEVICE>;
 export type Action = z.infer<typeof ACTION>;
 export type ControlRole = z.infer<typeof CONTROL_ROLE>;
 export type Connection = z.infer<typeof CONNECTION>;
+export type FileEvent = z.infer<typeof FILE_EVENT>;
+export type Alarm = z.infer<typeof ALARM>;
+export type LogName = "connections" | "files" | "alarms" | "audit" | "updates/history";
+export type UpdateMode = z.infer<typeof MODE>;
+export type UpdatePolicy = z.infer<typeof UPDATE_POLICY>;
+/** The path of what an update policy belongs to. All devices have no path of their own. */
+export type PolicyTarget = `/${"devices" | "device-groups"}/${string}` | typeof ALL_DEVICES;
+export const ALL_DEVICES = "";
+/** Empty parts are not used. */
+export type InstalledFilter = Record<"device" | "os" | "version" | "device_group_id" | "state", string>;
+export type Page<T> = { total: number; items: T[] };
 export type Strategy = z.infer<typeof STRATEGY>;
 export type Option = z.infer<typeof OPTION>;
 export type DeviceStrategy = z.infer<typeof DEVICE_STRATEGY>;
@@ -207,10 +301,19 @@ function openSession(reply: unknown): Session {
   return { ...session.user, rights: session.rights, address_books: session.address_books };
 }
 
-async function readPage<T>(path: string, item: z.ZodType<T>, page: number) {
+async function readPage<T>(path: string, item: z.ZodType<T>, page: number, filter = ""): Promise<Page<T>> {
   const schema = z.object({ total: z.number(), items: z.array(item) });
-  return schema.parse(await call("GET", `${path}?page=${page}&page_size=${PAGE_SIZE}`));
+  return schema.parse(await call("GET", `${path}?page=${page}&page_size=${PAGE_SIZE}${filter}`));
 }
+
+const logFilter = (wanted: string) => (wanted ? `&device=${encodeURIComponent(wanted)}` : "");
+const readLog =
+  <T>(name: LogName, item: z.ZodType<T>) =>
+  (page: number, wanted: string) =>
+    readPage(`/${name}`, item, page, logFilter(wanted));
+
+/** The address of the file with all rows of a log. */
+export const logFile = (name: LogName, wanted: string) => `/admin/v1/${name}.csv?${logFilter(wanted)}`;
 
 /** All pages, for lists to choose from. */
 async function readAll<T>(path: string, item: z.ZodType<T>): Promise<T[]> {
@@ -296,7 +399,26 @@ export const api = {
   deviceStrategy: async (id: string) => DEVICE_STRATEGY.parse(await call("GET", `/devices/${id}/strategy`)),
   assignStrategy: (target: StrategyTarget, strategy: string | null) =>
     call("PUT", `/${target}/strategy`, { strategy_id: strategy }),
-  connections: (page: number) => readPage("/connections", CONNECTION, page),
+  connections: readLog("connections", CONNECTION),
+  files: readLog("files", FILE_EVENT),
+  alarms: readLog("alarms", ALARM),
+  audit: readLog("audit", AUDIT_EVENT),
+  writeNote: (id: string, text: string) => call("PUT", `/connections/${id}/note`, { text }),
+  disconnect: (id: string) => call("POST", `/connections/${id}/disconnect`),
+  updatePolicy: async (target: PolicyTarget) => ASSIGNED_POLICY.parse(await call("GET", `${target}/update-policy`)),
+  setUpdatePolicy: (target: PolicyTarget, policy: UpdatePolicy | null) =>
+    call("PUT", `${target}/update-policy`, { policy }),
+  expectedVersion: async () => EXPECTED.parse(await call("GET", "/updates/expected")),
+  expectVersion: (version: string | null) => call("PUT", "/updates/expected", { version }),
+  versions: (page: number) => readPage("/updates/versions", VERSION, page),
+  installedVersions: (page: number, filter: InstalledFilter) => {
+    const parts = Object.entries(filter).filter(([, value]) => value.trim());
+    const text = parts.map(([name, value]) => `&${name}=${encodeURIComponent(value.trim())}`).join("");
+    return readPage("/updates/devices", INSTALLED, page, text);
+  },
+  versionHistory: readLog("updates/history", VERSION_CHANGE),
+  retention: async () => RETENTION.parse(await call("GET", "/log-retention")),
+  setRetention: (days: string) => call("PUT", "/log-retention", { days: Number(days) }),
 
   devices: (page: number) => readPage("/devices", DEVICE, page),
   assignDevice: (id: string, group: string | null) => call("PATCH", `/devices/${id}`, { device_group_id: group }),

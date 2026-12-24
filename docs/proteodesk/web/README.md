@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Audience | Web administrators |
-| Status | First version: setup, sign-in, accounts, groups, devices, control roles, connections, address books and API tokens. There is no release yet |
+| Status | First version: setup, sign-in, accounts, groups, devices, control roles, strategies, device IDs, connections, logs, update policies, address books and API tokens. There is no release yet |
 | Tested | Chromium and WebKit on macOS arm64, with the console from the [server guide](../server/README.md#run-the-console-for-a-test) |
 | Not tested | Firefox, Microsoft Edge, mobile browsers |
-| Last verified | 2026-12-22 |
+| Last verified | 2026-12-24 |
 
 The console is for administration only. Remote sessions stay in the native clients.
 
@@ -84,7 +84,7 @@ To block one device for everybody, its owner included, open **Devices** and sele
 
 ## See who connected
 
-Open **Connections**. Only administrators see this page. It lists every attempt with the account, the device, the decision and its reason. Select **Refresh** for the newest entries.
+Open **Connections**. It lists every attempt with the account, the device, the decision and its reason. Group administrators who may assign devices see the connections of the devices in their groups. Select **Refresh** for the newest entries. To see one device, enter its **Device ID** and select **Filter**.
 
 | Status | Meaning |
 |---|---|
@@ -96,6 +96,82 @@ Open **Connections**. Only administrators see this page. It lists every attempt 
 | **Ended** | The session is over |
 
 The server writes the account, the device and the decision. The start and end come from the device itself.
+
+Open a connection to write a note. Everyone who sees the connection can read it, but only its author can change it. An empty note is deleted.
+
+## End a session of someone else
+
+Only administrators can do this, and only the ProteoDesk client supports it. There is no released build of it yet.
+
+1. Open **Connections** and open the connection with the status **Started**.
+2. Select **Disconnect**.
+
+Expected result: within a few seconds the console shows **The device confirmed the end of the session**. The device has 60 seconds to answer. After that the order expires, and a device that comes back later does not carry it out. A device with a stock client shows that it does not support this.
+
+## Read the logs
+
+| Page | Shows |
+|---|---|
+| **Connections** | Who connected to which device |
+| **File transfers** | Transfers that a device reported, with their direction and path |
+| **Alarms** | Refused access that a device reported, such as wrong passwords. The same alarm of one device within ten minutes is one record with a count |
+| **Administration log** | Every change by an administrator. Only administrators see it |
+
+A device reports a file transfer when it starts. The log does not show whether it succeeded. A transfer of a single file shows its path, but no name in the list of files.
+
+**Download CSV** saves all rows that the filter leaves. The file has the same rows as the list.
+
+Connections, file transfers and alarms are deleted after 180 days. To change this, open **Administration log**, enter 7 to 3650 days under **Retention** and select **Set days**. A shorter time deletes older records within an hour, and they cannot be brought back. The administration log itself is never deleted.
+
+## Set client options with a strategy
+
+A strategy is a set of client options. Only administrators see this page. Only a verified device with the ProteoDesk client takes them. There is no released build of it yet.
+
+1. Open **Strategies**, enter a **New strategy name** and select **Add strategy**.
+2. Open it, choose **Add an option**, set its value and select **Save options**. An option that is not listed keeps the setting of the device.
+3. Choose the strategy as **Assigned strategy** in a device group, or with the button **Strategy** next to an account or a device.
+
+A device takes its own strategy, else the one of its owner, else the one of its device group. They are never mixed. The window of the device shows which one applies, whether the device has applied it and which options it refused.
+
+Each change makes a new revision. To go back, open the strategy and select **Use again** next to an older revision. It becomes the newest one. A strategy that is still assigned cannot be deleted.
+
+## Change the ID of a device
+
+Only administrators can do this, and only for a verified device with the ProteoDesk client.
+
+1. Open **Devices** and select **Change** next to the ID.
+2. Enter the **New ID** and select **Change ID**.
+
+Expected result: the new ID is in the list after the device has registered it. Owner, groups, address books and history stay. A device that is off changes its ID after its next start. The request ends without a change when another device holds the ID or after 24 hours.
+
+For up to about 40 seconds after the change, the device cannot be reached under its new ID. No other device gets the former ID until an administrator selects **Free** next to it under **Former IDs**.
+
+## Plan updates
+
+There is no source for releases yet, so no device gets an update. The console keeps the policies and shows which versions are installed.
+
+Open **Updates**. **Version distribution** counts the devices of each version, and **Installed versions** lists the devices with their state and policy. The versions come from the devices themselves. **Version history** shows each change. Group administrators see the devices in their groups and change nothing here.
+
+To mark old devices, enter an **Expected version** such as `1.5.5` and select **Set version**. Devices with an older one are **Outdated**. A device with a pinned version is compared with that one.
+
+A device takes its own policy, else the one of its device group, else the one for all devices:
+
+- For all devices: under **Policy for all devices** on this page.
+- For a group: open it under **Device groups**.
+- For one device: select **Policy** in its row on this page.
+
+| Mode | Meaning |
+|---|---|
+| **Disabled** | No updates. This is the setting after the installation |
+| **Automatic** | Install when an update is there |
+| **After approval by an administrator** | Each version waits for an approval |
+| **Manual** | Only an administrator starts an update |
+| **Security updates only** | Leave out all others |
+| **In a time window** | Install on the chosen days between two times in UTC |
+| **In stages** | Start with a pilot group, then a percentage of the others. Stop when too many installations fail |
+| **Pinned to one version** | Stay on that version |
+
+Choose the mode and select **Save policy**. With **None, the next level counts** a group or a device has no policy of its own.
 
 ## Let someone manage one group
 
@@ -168,4 +244,4 @@ To use a token, see the [client deployment guide](../../../../client/docs/proteo
 
 ## Not available yet
 
-Policies, MFA, the audit log and updates have no page yet. An open session cannot be ended from the console.
+MFA, update sources, approvals of versions and the progress of installations have no page yet.

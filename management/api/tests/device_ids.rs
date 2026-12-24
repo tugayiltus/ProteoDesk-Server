@@ -147,7 +147,7 @@ async fn a_lost_answer_to_the_report_is_repeated_under_the_old_id(pool: PgPool) 
     assert_eq!(w.lab.events("device.change_id").await.len(), 1);
     assert_eq!(
         send_as(&w.lab, NEW, "pending", "{}").await,
-        (StatusCode::OK, json!({ "strategy": null, "id_change": null }))
+        (StatusCode::OK, json!({ "strategy": null, "id_change": null, "disconnects": [] }))
     );
 }
 

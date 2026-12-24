@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 import type { APIRequestContext } from "@playwright/test";
 
 import { ADMIN, addClient, expect, expectAccessible, goTo, open, signIn, test } from "./console";
@@ -107,6 +109,87 @@ test("a control role opens a device, a disabled device stays closed and the log 
   await expect(records.nth(1)).toContainText(`Control role: ${role}`);
   await expect(records.nth(1)).toContainText("Started");
   await expect(records.nth(2)).toContainText("No control role");
+  await expectAccessible(page);
+
+  await records.nth(1).getByRole("button", { name: /^Open/ }).click();
+  await dialog.getByRole("button", { name: "Disconnect" }).click();
+  // This client never proved itself, so it would not know the order.
+  await expect(dialog.getByRole("alert")).toHaveText("Not supported by this client");
+  await dialog.getByLabel("Your note").fill("Printer repaired");
+  await dialog.getByRole("button", { name: "Save note" }).click();
+  await expect(dialog.getByRole("listitem")).toContainText(`${ADMIN.username}, `);
+  await expect(dialog.getByRole("listitem")).toContainText("Printer repaired");
+  await expectAccessible(page);
+  await page.keyboard.press("Escape");
+
+  await page.getByLabel("Device ID").fill(`${device}-other`);
+  await page.getByRole("button", { name: "Filter" }).click();
+  await expect(page.getByRole("navigation", { name: "Pages of records" })).toContainText("0 records");
+  await page.getByLabel("Device ID").fill(device);
+  await page.getByRole("button", { name: "Filter" }).click();
+  await expect(records).toHaveCount(3);
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "Download CSV" }).click(),
+  ]);
+  expect(file.suggestedFilename()).toBe("connections.csv");
+  const lines = (await readFile(await file.path(), "utf8")).trimEnd().split("\r\n");
+  expect(lines).toHaveLength(4);
+  expect(lines[2]).toContain("Printer repaired");
+
+  const info = { ip: "198.51.100.7", name: jan, num: 2, files: [["plan.pdf", 2048]] };
+  const transfer = {
+    ...report,
+    nonce: crypto.randomUUID(),
+    peer_id: `${jan}-pc`,
+    type: 1,
+    path: "/home/kim",
+    is_file: false,
+    info: JSON.stringify(info),
+  };
+  expect((await request.post("/api/audit/file", { data: transfer })).status()).toBe(200);
+  // The client leaves out the name when the path is the file.
+  const single = {
+    ...transfer,
+    nonce: crypto.randomUUID(),
+    type: 0,
+    path: "/home/kim/notes.txt",
+    is_file: true,
+    info: JSON.stringify({ ...info, num: 1, files: [["", 7]] }),
+  };
+  expect((await request.post("/api/audit/file", { data: single })).status()).toBe(200);
+  await goTo(page, "File transfers");
+  const transfers = page.getByRole("row").filter({ hasText: device });
+  await expect(transfers.nth(0)).toContainText("From the device");
+  await expect(transfers.nth(0).getByRole("cell").nth(5)).toHaveText("7 bytes");
+  await expect(transfers.nth(1)).toContainText("To the device");
+  await expect(transfers.nth(1)).toContainText("plan.pdf (2,048 bytes) and 1 more");
+  await expectAccessible(page);
+
+  const stranger = { id: "123456789", ip: "198.51.100.9", name: "stranger" };
+  for (let count = 0; count < 2; count++) {
+    const alarm = { id: report.id, uuid: report.uuid, typ: 2, info: JSON.stringify(stranger) };
+    expect((await request.post("/api/audit/alarm", { data: alarm })).status()).toBe(200);
+  }
+  await goTo(page, "Alarms");
+  const alarms = page.getByRole("row").filter({ hasText: device });
+  await expect(alarms).toContainText("6 wrong passwords in a minute");
+  await expect(alarms.getByRole("cell").nth(2)).toHaveText("2");
+  await expectAccessible(page);
+});
+
+test("an administrator reads the administration log and sets the retention", async ({ page }) => {
+  await signIn(page, ADMIN);
+  await goTo(page, "Administration log");
+  await page.getByLabel("Days, from 7 to 3650").fill("6");
+  await page.getByRole("button", { name: "Set days" }).click();
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText("The number of days must be between 7 and 3650");
+  await page.getByLabel("Days, from 7 to 3650").fill("180");
+  await page.getByRole("button", { name: "Set days" }).click();
+  await expect(page.getByText("alarms are deleted after 180 days")).toBeVisible();
+  await page.getByLabel("Target").fill("retention");
+  await page.getByRole("button", { name: "Filter" }).click();
+  await expect(page.getByRole("row").nth(1)).toContainText("logs.retention");
   await expectAccessible(page);
 });
 

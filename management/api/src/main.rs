@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 
 use anyhow::{Context, bail};
-use proteodesk_management::{accept_devices, accept_service, accounts, behind_proxy, limit_books, router};
+use proteodesk_management::{accept_devices, accept_service, accounts, behind_proxy, limit_books, retention, router};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -32,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let listen = env::var("PROTEODESK_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
+    tokio::spawn(retention::keep_clean(pool.clone()));
     let mut app = router(pool);
     if let Ok(entries) = env::var("PROTEODESK_MAX_BOOK_ENTRIES") {
         let entries: NonZeroU32 = entries.parse().context("PROTEODESK_MAX_BOOK_ENTRIES is not a number above 0")?;

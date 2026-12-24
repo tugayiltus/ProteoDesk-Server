@@ -550,7 +550,6 @@ async fn control_roles_are_managed_by_global_administrators(pool: PgPool) {
     for (method, path, body) in [
         (Method::GET, "/control-roles", Value::Null),
         (Method::POST, "/control-roles", json!({ "name": "Mine", "forbidden": [] })),
-        (Method::GET, "/connections", Value::Null),
         (Method::PUT, grant.as_str(), json!({ "control_role_id": null })),
         (Method::PATCH, cem_pc.as_str(), json!({ "disabled": true })),
     ] {
