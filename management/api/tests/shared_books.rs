@@ -150,6 +150,11 @@ async fn a_book_is_shared_with_accounts_groups_and_everyone(pool: PgPool) {
             StatusCode::FORBIDDEN
         );
     }
+    let sales = created(&w.root, "/user-groups", json!({ "name": "Sales" })).await;
+    let users = w.root.get("/users").await.body;
+    let cem_id = users["items"].as_array().unwrap().iter().find(|user| user["username"] == "cem").unwrap()["id"].clone();
+    let path = format!("/user-groups/{sales}/members/{}", cem_id.as_str().unwrap());
+    assert!(w.root.call(Method::PUT, &path, Value::Null).await.status.is_success());
     w.share(json!({ "username": "cem" }), "read").await;
     assert_eq!(cem.books().await, World::servers(1));
     assert_eq!(ada.books().await, []);
@@ -157,6 +162,7 @@ async fn a_book_is_shared_with_accounts_groups_and_everyone(pool: PgPool) {
     w.share(json!({ "user_group_id": w.support }), "write").await;
     assert_eq!(ada.books().await, World::servers(2));
     assert_eq!(ben.books().await, World::servers(2));
+    assert_eq!(cem.books().await, World::servers(1), "a member of another group gets nothing from the share");
 
     w.share(json!({ "everyone": true }), "full").await;
     assert_eq!(cem.books().await, World::servers(3), "the strongest share counts");

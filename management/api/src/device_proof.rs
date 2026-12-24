@@ -182,6 +182,12 @@ async fn authorize(pool: &PgPool, peer: SocketAddr, proof: &Proof<'_>, message: 
             .await?;
         audit::record(&mut transaction, event("device.verify", json!({ "verified": { "from": false, "to": true } }))).await?;
     }
+    // Not when the device still uses an ID it gave up.
+    sqlx::query("UPDATE devices SET last_proven_at = now() WHERE id = $1 AND rustdesk_id = $2")
+        .bind(device.id)
+        .bind(proof.id)
+        .execute(&mut *transaction)
+        .await?;
     transaction.commit().await?;
     sessions::forget_attempts(pool, &attempts).await?;
     Ok(device.id)

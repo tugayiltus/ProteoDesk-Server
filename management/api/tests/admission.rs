@@ -439,6 +439,16 @@ async fn invented_targets_do_not_fill_the_log(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_refused_connection_never_counts_as_reached(pool: PgPool) {
+    let w = world(&pool).await;
+    w.refused(question("", "cem-pc"), "signed_out").await;
+    let reference: uuid::Uuid = sqlx::query_scalar("SELECT id FROM connections").fetch_one(&pool).await.unwrap();
+    w.event(json!({ "action": "new", "conn_audit_ref": reference })).await;
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM connection_sessions").fetch_one(&pool).await.unwrap();
+    assert_eq!(sessions, 0);
+}
+
+#[sqlx::test]
 async fn the_device_reports_start_and_end(pool: PgPool) {
     let w = world(&pool).await;
     let reference = w.allowed(question(&w.cem_token, "cem-pc")).await["audit_ref"].clone();

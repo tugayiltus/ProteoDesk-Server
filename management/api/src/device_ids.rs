@@ -163,12 +163,13 @@ pub async fn request(
     Ok(StatusCode::CREATED)
 }
 
-/// Lets other devices have an ID that this one gave up, once the device was seen under its present ID. Before
-/// that it may still need the old one to learn about the change.
+/// Lets other devices have an ID that this one gave up, once the device proved its key under its present ID.
+/// Before that it may still need the old one to learn about the change.
 pub async fn free(admin: Admin, State(pool): State<PgPool>, Path((device, id)): Path<(Uuid, String)>) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     let (current, moved): (String, bool) = sqlx::query_as(
-        "SELECT d.rustdesk_id, d.last_seen_at > (SELECT max(finished_at) FROM device_id_changes WHERE device_id = d.id AND state = 'done') \
+        "SELECT d.rustdesk_id, \
+         coalesce(d.last_proven_at > (SELECT max(finished_at) FROM device_id_changes WHERE device_id = d.id AND state = 'done'), false) \
          FROM former_device_ids f JOIN devices d ON d.id = f.device_id WHERE f.rustdesk_id = $2 AND d.id = $1 FOR UPDATE OF f",
     )
     .bind(device)
@@ -234,17 +235,23 @@ pub struct Report {
 /// Stores what became of a change. The device repeats the report until it gets an answer.
 pub async fn finish(pool: &PgPool, device: Uuid, report: &Report) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
+    let given_up: Option<String> = sqlx::query_scalar("SELECT old_id FROM device_id_changes WHERE number = $1 AND device_id = $2")
+        .bind(report.number)
+        .bind(device)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    // Nobody gets the old ID between the move and its entry in the former IDs.
+    lock(&mut transaction, &given_up.ok_or(OUTDATED)?).await?;
     sqlx::query("SELECT FROM devices WHERE id = $1 FOR NO KEY UPDATE")
         .bind(device)
         .execute(&mut *transaction)
         .await?;
-    let change: Option<(String, String, String, bool)> =
-        sqlx::query_as("SELECT old_id, new_id, state, expires_at > now() FROM device_id_changes WHERE number = $1 AND device_id = $2 FOR UPDATE")
+    let (old_id, new_id, state, in_time): (String, String, String, bool) =
+        sqlx::query_as("SELECT old_id, new_id, state, expires_at > now() FROM device_id_changes WHERE number = $1 FOR UPDATE")
             .bind(report.number)
-            .bind(device)
             .fetch_optional(&mut *transaction)
-            .await?;
-    let (old_id, new_id, state, in_time) = change.ok_or(OUTDATED)?;
+            .await?
+            .ok_or(OUTDATED)?;
     let reported = if report.applied { "done" } else { "refused" };
     if state == reported {
         return Ok(StatusCode::NO_CONTENT);

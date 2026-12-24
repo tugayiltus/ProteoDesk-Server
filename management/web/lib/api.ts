@@ -303,7 +303,7 @@ export const api = {
   disableDevice: (id: string, disabled: boolean) => call("PATCH", `/devices/${id}`, { disabled }),
   deviceIds: async (id: string) => DEVICE_IDS.parse(await call("GET", `/devices/${id}/ids`)),
   changeDeviceId: (id: string, newId: string) => call("POST", `/devices/${id}/ids`, { id: newId }),
-  freeDeviceId: (id: string, former: string) => call("DELETE", `/devices/${id}/ids/${former}`),
+  freeDeviceId: (id: string, former: string) => call("DELETE", `/devices/${id}/ids/${encodeURIComponent(former)}`),
   changeOwner: async (id: string, username: string) =>
     call("PATCH", `/devices/${id}`, { owner_id: await findUser(username) }),
 

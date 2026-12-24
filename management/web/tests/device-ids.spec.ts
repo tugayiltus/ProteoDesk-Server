@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:cryp
 
 import type { APIRequestContext } from "@playwright/test";
 
-import { ADMIN, addClient, expect, expectAccessible, goTo, signIn, test } from "./console";
+import { ADMIN, expect, expectAccessible, goTo, signIn, test } from "./console";
 
 // The address that with-service.sh gives the service.
 const PUBLIC_ADDRESS = "https://desk.example.test";
@@ -31,13 +31,13 @@ async function prove(request: APIRequestContext, id: string, key: KeyObject, pur
 
 test("an administrator changes the ID of a device and frees the old one", async ({ page, request }, info) => {
   const owner = `ida-${info.project.name}-${info.repeatEachIndex}`.slice(0, 13);
-  const [device, renamed] = [`${owner}-pc`, `${owner}-hq`] as const;
-  await addClient(request, owner);
+  // A device chooses its first ID itself, so it can hold characters with a meaning in an address.
+  const [device, renamed] = [`${owner}/../a?b#`, `${owner}-hq`] as const;
   const session = await request.post("/admin/v1/session", { data: ADMIN });
   const { csrf_token } = (await session.json()) as { csrf_token: string };
   const made = await request.post("/admin/v1/tokens", {
     headers: { "X-CSRF-Token": csrf_token },
-    data: { name: device, scopes: ["enroll"], days: 1 },
+    data: { name: owner, scopes: ["enroll"], days: 1 },
   });
   const { token } = (await made.json()) as { token: string };
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -81,7 +81,12 @@ test("an administrator changes the ID of a device and frees the old one", async 
   await free.click();
   await expect(dialog.getByRole("alert")).toContainText("was not seen under its new ID yet");
   await expectAccessible(page);
+  // A heartbeat proves nothing.
   await request.post("/api/heartbeat", { data: { id: renamed, uuid: owner } });
+  const refused = page.waitForResponse((response) => response.request().method() === "DELETE");
+  await free.click();
+  expect((await refused).status()).toBe(409);
+  expect((await prove(request, renamed, privateKey, "pending", {})).status()).toBe(200);
   await free.click();
   await expect(free).toHaveCount(0);
   await expect(changes).toBeVisible();

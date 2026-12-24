@@ -203,6 +203,12 @@ async fn an_id_in_use_reserved_or_given_up_is_not_available(pool: PgPool) {
     // The device may have missed the answer. Without its old ID it could not ask again.
     assert_eq!(w.free(DEVICE).await, StatusCode::CONFLICT);
     assert_eq!(hint(&w.lab, NEW).await, Value::Null);
+    // Anyone who knows the ID and the uuid can send a heartbeat.
+    assert_eq!(w.free(DEVICE).await, StatusCode::CONFLICT);
+    // A proof under the old ID shows that the device did not switch yet.
+    assert_eq!(send_as(&w.lab, DEVICE, "pending", "{}").await.0, StatusCode::OK);
+    assert_eq!(w.free(DEVICE).await, StatusCode::CONFLICT);
+    assert_eq!(send_as(&w.lab, NEW, "pending", "{}").await.0, StatusCode::OK);
     let other: uuid::Uuid = sqlx::query_scalar("SELECT id FROM devices WHERE rustdesk_id = $1")
         .bind(OTHER)
         .fetch_one(&pool)
@@ -264,6 +270,44 @@ async fn two_devices_cannot_win_the_same_id(pool: PgPool) {
         assert_eq!(winners.into_iter().filter(|won| *won).count(), 1, "{first} {second} {enrolled}");
         age(&pool).await;
     }
+}
+
+/// Waits until this many statements wait for a lock.
+async fn blocked(pool: &PgPool, wanted: i64) {
+    for _ in 0..200 {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if count >= wanted {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("{wanted} statements never waited for a lock");
+}
+
+#[sqlx::test]
+async fn an_id_is_not_taken_while_its_device_gives_it_up(pool: PgPool) {
+    let w = world(&pool).await;
+    assert_eq!(w.ask(NEW).await, StatusCode::CREATED);
+    let number = w.number().await;
+    // Stops the report after the device got its new ID and before the old one is seen as given up.
+    let mut stop = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE address_book_peers IN SHARE MODE").execute(&mut *stop).await.unwrap();
+    let stranger = key(4);
+    let enroll = async {
+        blocked(&pool, 1).await;
+        w.lab.try_enroll(DEVICE, &stranger).await
+    };
+    let go_on = async {
+        blocked(&pool, 2).await;
+        stop.commit().await.unwrap();
+    };
+    let (reported, enrolled, ()) = tokio::join!(w.answer(&number, true), enroll, go_on);
+    assert_eq!(reported, StatusCode::NO_CONTENT);
+    assert_eq!(enrolled, json!({ "result": "ID_TAKEN" }));
+    assert_eq!(w.rustdesk_ids().await, [NEW]);
 }
 
 #[sqlx::test]
