@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::accounts;
 use crate::audit::{self, Event};
+use crate::device_ids;
 use crate::device_proof::DeviceRequest;
 use crate::http::{ApiError, Input, Page};
 use crate::sessions::Admin;
@@ -504,7 +505,7 @@ fn next_options(wanted: Options, last: Option<&Delivery>) -> Options {
     options
 }
 
-/// Gives a proven device the options it has not reported yet.
+/// Gives a proven device the options and the change of its ID that it has not reported yet.
 pub async fn pending(State(pool): State<PgPool>, request: DeviceRequest) -> Result<Json<Value>, ApiError> {
     let device = request.prove(&pool, "pending").await?;
     let mut transaction = pool.begin().await?;
@@ -513,12 +514,13 @@ pub async fn pending(State(pool): State<PgPool>, request: DeviceRequest) -> Resu
         .bind(device)
         .execute(&mut *transaction)
         .await?;
+    let id_change = device_ids::offer(&mut transaction, device, request.named_id()).await?;
     let effective = effective(&mut transaction, device).await?;
     let last = delivery(&mut transaction, device).await?;
     let known = last.as_ref().map_or((None, None), |last| (last.strategy_id, last.strategy_revision));
     if known == (effective.strategy_id, effective.strategy_revision) {
         let waiting = last.filter(|last| last.applied_revision != Some(last.revision));
-        return Ok(answer(waiting.map(|last| (last.revision, last.options.0))));
+        return Ok(answer(waiting.map(|last| (last.revision, last.options.0)), id_change));
     }
     let options = next_options(effective.options.map(|options| options.0).unwrap_or_default(), last.as_ref());
     let revision: i64 = sqlx::query_scalar(
@@ -533,18 +535,20 @@ pub async fn pending(State(pool): State<PgPool>, request: DeviceRequest) -> Resu
     .fetch_one(&mut *transaction)
     .await?;
     transaction.commit().await?;
-    Ok(answer(Some((revision, options))))
+    Ok(answer(Some((revision, options)), id_change))
 }
 
-fn answer(strategy: Option<(i64, Options)>) -> Json<Value> {
+fn answer(strategy: Option<(i64, Options)>, id_change: Option<Value>) -> Json<Value> {
     let strategy = strategy.map(|(revision, options)| json!({ "revision": revision, "options": options }));
-    Json(json!({ "strategy": strategy }))
+    Json(json!({ "strategy": strategy, "id_change": id_change }))
 }
 
+/// Exactly one of the two.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Report {
-    strategy: StrategyReport,
+    strategy: Option<StrategyReport>,
+    id_change: Option<device_ids::Report>,
 }
 
 #[derive(Deserialize)]
@@ -554,12 +558,23 @@ struct StrategyReport {
     rejected: Vec<String>,
 }
 
-/// Stores what a proven device did with the newest offer.
+/// Stores what a proven device did with an offer.
 pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Result<StatusCode, ApiError> {
     let device = request.prove(&pool, "result").await?;
-    let Ok(Report { strategy: report }) = serde_json::from_slice(&request.body) else {
-        return Err(INVALID_REPORT);
-    };
+    match serde_json::from_slice(&request.body) {
+        Ok(Report {
+            strategy: Some(report),
+            id_change: None,
+        }) => store(&pool, device, &report).await,
+        Ok(Report {
+            strategy: None,
+            id_change: Some(report),
+        }) => device_ids::finish(&pool, device, &report).await,
+        _ => Err(INVALID_REPORT),
+    }
+}
+
+async fn store(pool: &PgPool, device: Uuid, report: &StrategyReport) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     let target: String = sqlx::query_scalar("SELECT rustdesk_id FROM devices WHERE id = $1 FOR NO KEY UPDATE")
         .bind(device)

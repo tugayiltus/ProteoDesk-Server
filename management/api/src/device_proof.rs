@@ -49,7 +49,8 @@ pub async fn challenge(address: Option<Extension<PublicAddress>>, State(pool): S
     sqlx::query("DELETE FROM device_challenges WHERE expires_at <= now()").execute(&pool).await?;
     sqlx::query(
         "INSERT INTO device_challenges (challenge_hash, device_id, expires_at) \
-         SELECT $1, id, now() + make_interval(secs => $3) FROM devices WHERE rustdesk_id = $2",
+         SELECT $1, id, now() + make_interval(secs => $3) FROM devices WHERE rustdesk_id = $2 \
+         OR id = (SELECT device_id FROM former_device_ids WHERE rustdesk_id = $2)",
     )
     .bind(secrets::digest(&challenge))
     .bind(&input.id)
@@ -100,6 +101,11 @@ impl DeviceRequest {
         ]);
         authorize(pool, self.peer, &proof, &message).await
     }
+
+    /// The ID that a proven device named. It can be one that the device gave up.
+    pub fn named_id(&self) -> &str {
+        Proof::read(&self.headers).map_or("", |proof| proof.id)
+    }
 }
 
 struct Proof<'a> {
@@ -141,15 +147,19 @@ struct Device {
 /// Lets a device with a valid proof through and marks it as verified.
 async fn authorize(pool: &PgPool, peer: SocketAddr, proof: &Proof<'_>, message: &[u8]) -> Result<Uuid, ApiError> {
     // Also keeps strangers from filling the audit log.
-    let attempts = secrets::digest(&format!("device-proof\n{}\n{}", peer.ip().to_canonical(), proof.id));
+    let attempts = secrets::digest(&format!("device-proof\n{}\n{}", sessions::network(peer), proof.id));
     sessions::count_attempt(pool, &attempts).await?;
 
+    // A device repeats a report under the ID it gave up when it did not get the answer (ADR-0014).
     // The lock orders this against a parallel disable or enrollment.
     let mut transaction = pool.begin().await?;
-    let device: Option<Device> = sqlx::query_as("SELECT id, public_key, disabled_at, verified_at FROM devices WHERE rustdesk_id = $1 FOR NO KEY UPDATE")
-        .bind(proof.id)
-        .fetch_optional(&mut *transaction)
-        .await?;
+    let device: Option<Device> = sqlx::query_as(
+        "SELECT id, public_key, disabled_at, verified_at FROM devices WHERE rustdesk_id = $1 \
+         OR id = (SELECT device_id FROM former_device_ids WHERE rustdesk_id = $1) FOR NO KEY UPDATE",
+    )
+    .bind(proof.id)
+    .fetch_optional(&mut *transaction)
+    .await?;
     let device = device.ok_or(REFUSED)?;
     let refusal = refusal(&mut transaction, &device, proof, message).await?;
     let event = |action, changes| Event {

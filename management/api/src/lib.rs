@@ -8,6 +8,7 @@ mod audit;
 mod client;
 mod connections;
 mod control_roles;
+mod device_ids;
 mod device_proof;
 mod devices;
 mod enrollment;
@@ -67,6 +68,8 @@ pub fn router(pool: PgPool) -> Router {
             "/device-groups/{id}/strategy",
             get(strategies::of_device_group).put(strategies::assign_to_device_group),
         )
+        .route("/devices/{id}/ids", get(device_ids::list).post(device_ids::request))
+        .route("/devices/{id}/ids/{rustdesk_id}", delete(device_ids::free))
         .route("/devices/{id}/strategy", get(strategies::of_device).put(strategies::assign_to_device))
         .route("/devices", get(devices::list))
         .route("/devices/{id}", patch(devices::update))

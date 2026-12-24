@@ -93,10 +93,15 @@ impl Lab {
     }
 
     pub async fn enroll(&self, id: &str, key: &Ed25519KeyPair) {
+        assert_eq!(self.try_enroll(id, key).await, json!({ "result": "OK" }));
+    }
+
+    pub async fn try_enroll(&self, id: &str, key: &Ed25519KeyPair) -> Value {
         let pk = STANDARD.encode(key.public_key());
         let body = json!({ "id": id, "uuid": format!("{id}-uuid"), "pk": pk }).to_string();
         let answer = self.post("deploy", &[("authorization", &format!("Bearer {}", self.token))], &body).await;
-        assert_eq!(answer, (StatusCode::OK, json!({ "result": "OK" })));
+        assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+        answer.1
     }
 
     pub async fn challenge(&self, id: &str) -> String {

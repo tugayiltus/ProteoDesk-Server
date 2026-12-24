@@ -19,6 +19,7 @@ use crate::accounts::{self, IS_STAFF, User};
 use crate::api_tokens::ApiToken;
 use crate::audit::{self, Event};
 use crate::client::{Caller, ClientPage};
+use crate::device_ids;
 use crate::groups;
 use crate::http::{ApiError, Input, Page};
 use crate::sessions::Staff;
@@ -41,8 +42,11 @@ fn clean(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).take(MAX_INFO_CHARS).collect()
 }
 
-/// Adds a device unless its ID is already known, and tells whether it did.
+/// Adds a device unless its ID is known or kept for another device, and tells whether it did.
 pub async fn insert(connection: &mut PgConnection, owner: Uuid, rustdesk_id: &str, uuid: &str, hostname: &str, os: &str) -> sqlx::Result<bool> {
+    if device_ids::is_kept(connection, rustdesk_id).await? {
+        return Ok(false);
+    }
     let added = sqlx::query(
         "INSERT INTO devices (id, rustdesk_id, uuid, owner_id, hostname, os) VALUES ($1, $2, $3, $4, $5, $6) \
          ON CONFLICT (rustdesk_id) DO NOTHING",
@@ -133,7 +137,7 @@ pub async fn heartbeat(State(pool): State<PgPool>, body: Bytes) -> Result<Json<V
             .execute(&pool)
             .await?;
         // Without proof this only says that something waits, never what (ADR-0012).
-        if strategies::waiting(&pool, &beat.id, &beat.uuid).await? {
+        if strategies::waiting(&pool, &beat.id, &beat.uuid).await? || device_ids::waiting(&pool, &beat.id, &beat.uuid).await? {
             return Ok(Json(json!({ "proteodesk_pending": true })));
         }
     }

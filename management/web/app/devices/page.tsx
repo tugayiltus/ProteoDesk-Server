@@ -4,6 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Console, Pager, Panel } from "@/components/console";
+import { DeviceIdPanel } from "@/components/device-ids";
 import { TextForm } from "@/components/form";
 import { ErrorMessage } from "@/components/message";
 import { StrategyOfDevice, StrategyPanel } from "@/components/strategy";
@@ -53,7 +54,12 @@ function Devices({ session }: { session: Session }) {
         <TableBody>
           {devices.data?.items.map((device) => (
             <TableRow key={device.id}>
-              <TableCell className="font-medium">{device.rustdesk_id}</TableCell>
+              <TableCell className="font-medium">
+                <div className="flex items-center gap-2">
+                  {device.rustdesk_id}
+                  {session.is_admin && <DeviceIdPanel device={device} />}
+                </div>
+              </TableCell>
               <TableCell>{device.hostname}</TableCell>
               <TableCell>{device.os}</TableCell>
               <TableCell>

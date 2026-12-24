@@ -50,13 +50,14 @@ pub async fn deploy(token: ApiToken, State(pool): State<PgPool>, body: Bytes) ->
     }
     let mut transaction = pool.begin().await?;
     devices::insert(&mut transaction, token.user_id, &input.id, &input.uuid, "", "").await?;
-    let known: Known = sqlx::query_as("SELECT id, uuid, public_key FROM devices WHERE rustdesk_id = $1 FOR UPDATE")
+    let known: Option<Known> = sqlx::query_as("SELECT id, uuid, public_key FROM devices WHERE rustdesk_id = $1 FOR UPDATE")
         .bind(&input.id)
-        .fetch_one(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await?;
-    if known.uuid != input.uuid {
+    // Without a row the ID is kept for another device (ADR-0014).
+    let Some(known) = known.filter(|known| known.uuid == input.uuid) else {
         return Ok(Json(json!({ "result": "ID_TAKEN" })));
-    }
+    };
     if known.public_key.as_ref() != Some(&input.pk) {
         sqlx::query("UPDATE devices SET public_key = $2, enrolled_at = now(), verified_at = NULL WHERE id = $1")
             .bind(known.id)

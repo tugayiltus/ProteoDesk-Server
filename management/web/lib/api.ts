@@ -106,6 +106,23 @@ const DEVICE_STRATEGY = z.object({
     })
     .nullable(),
 });
+/** The state of a change of the ID, in the words of the API and of the console. */
+export const ID_STATES = { waiting: "Waiting", done: "Done", refused: "Refused", expired: "Expired" } as const;
+const ID_CHANGE = z.object({
+  number: z.number(),
+  old_id: z.string(),
+  new_id: z.string(),
+  state: z.enum(["waiting", "done", "refused", "expired"]),
+  requested_by: z.string(),
+  requested_at: z.string(),
+  expires_at: z.string(),
+});
+const DEVICE_IDS = z.object({
+  waiting: ID_CHANGE.nullable(),
+  /** IDs that the device gave up. No other device gets one of them. */
+  former: z.array(z.string()),
+  changes: z.array(ID_CHANGE),
+});
 const ADDRESS_BOOK = NAMED.extend({ owner: z.string(), entries: z.number(), shares: z.number() });
 /** What a share allows, in the words of the API and of the console. */
 export const RULES = { read: "Read", write: "Read and write", full: "Full control" } as const;
@@ -284,6 +301,9 @@ export const api = {
   devices: (page: number) => readPage("/devices", DEVICE, page),
   assignDevice: (id: string, group: string | null) => call("PATCH", `/devices/${id}`, { device_group_id: group }),
   disableDevice: (id: string, disabled: boolean) => call("PATCH", `/devices/${id}`, { disabled }),
+  deviceIds: async (id: string) => DEVICE_IDS.parse(await call("GET", `/devices/${id}/ids`)),
+  changeDeviceId: (id: string, newId: string) => call("POST", `/devices/${id}/ids`, { id: newId }),
+  freeDeviceId: (id: string, former: string) => call("DELETE", `/devices/${id}/ids/${former}`),
   changeOwner: async (id: string, username: string) =>
     call("PATCH", `/devices/${id}`, { owner_id: await findUser(username) }),
 

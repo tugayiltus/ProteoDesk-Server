@@ -14,6 +14,8 @@ port="$(docker port "$POSTGRES_CONTAINER" 5432/tcp | head -1 | sed 's/.*://')"
 export DATABASE_URL="postgres://postgres:synthetic@127.0.0.1:$port/postgres"
 API_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 export PROTEODESK_LISTEN="127.0.0.1:$API_PORT" API_URL="http://127.0.0.1:$API_PORT" POSTGRES_CONTAINER
+# Without a public address the service takes no proofs from devices.
+export PROTEODESK_PUBLIC_ADDRESS="${PROTEODESK_PUBLIC_ADDRESS:-https://desk.example.test}"
 export PROTEODESK_SERVICE_SECRET="synthetic service secret, only for tests"
 SETUP_CODE="$("$service" setup-code)"
 export SETUP_CODE
