@@ -39,6 +39,26 @@ pub struct User {
     /// When the second factor was set up. Without one the password is enough.
     pub totp_since: Option<OffsetDateTime>,
     pub totp_step: i64,
+    /// The verified address.
+    pub email: Option<String>,
+}
+
+/// Where the code of the further step comes from.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Factor {
+    App,
+    Email,
+}
+
+impl User {
+    /// The second factor that a sign-in asks for. The app comes before the email.
+    pub fn factor(&self) -> Option<Factor> {
+        if self.totp_since.is_some() {
+            Some(Factor::App)
+        } else {
+            self.email.as_ref().map(|_| Factor::Email)
+        }
+    }
 }
 
 /// The public form of an account. Never includes the password hash.
@@ -50,7 +70,7 @@ pub fn view(user: &User) -> Value {
         "is_admin": user.is_admin,
         "disabled": user.disabled_at.is_some(),
         "invited": user.password_hash.is_none(),
-        "second_factor": user.totp_since.is_some(),
+        "second_factor": user.factor().is_some(),
         "created_at": user.created_at.format(&Rfc3339).ok(),
     })
 }

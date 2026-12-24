@@ -11,9 +11,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::accounts::User;
+use crate::accounts::{Factor, User};
 use crate::devices;
 use crate::http::{ApiError, Page};
+use crate::mail::Mailer;
 use crate::second_factor::Keys;
 use crate::sessions::{self, Kind};
 
@@ -78,9 +79,11 @@ struct Login {
     username: String,
     #[serde(default)]
     password: String,
-    /// The reference of the further step and the code of the app.
+    /// The reference of the further step, then its code: by email or of the app.
     #[serde(default)]
     secret: String,
+    #[serde(default)]
+    verification_code: String,
     #[serde(default)]
     tfa_code: String,
     #[serde(default)]
@@ -103,19 +106,32 @@ pub async fn login_options() -> Json<Value> {
 }
 
 /// The client sends JSON as text/plain, so the body is parsed whatever its type is.
-pub async fn login(State(pool): State<PgPool>, ConnectInfo(address): ConnectInfo<SocketAddr>, keys: Keys, body: Bytes) -> Result<Json<Value>, ApiError> {
+pub async fn login(
+    State(pool): State<PgPool>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    keys: Keys,
+    mailer: Mailer,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
     let Ok(login) = serde_json::from_slice::<Login>(&body) else {
         return Err(sessions::refused());
     };
     let (mut transaction, user) = if login.step == FURTHER_STEP {
-        sessions::finish_step(&pool, &keys, Kind::Client, &login.secret, &login.tfa_code).await?
+        let code = if login.tfa_code.is_empty() {
+            &login.verification_code
+        } else {
+            &login.tfa_code
+        };
+        sessions::finish_step(&pool, &keys, Kind::Client, &login.secret, code).await?
     } else {
         let user = sessions::check_password(&pool, address, &login.username, login.password).await?;
-        if user.totp_since.is_some() {
-            let reference = sessions::begin_step(&pool, &user, Kind::Client).await?;
-            return Ok(Json(
-                json!({ "type": "email_check", "tfa_type": "tfa_check", "secret": reference, "user": view(&user) }),
-            ));
+        if let Some(factor) = user.factor() {
+            let reference = sessions::begin_step(&pool, &mailer, &user, factor, Kind::Client).await?;
+            let by = match factor {
+                Factor::App => "tfa_check",
+                Factor::Email => "email_check",
+            };
+            return Ok(Json(json!({ "type": "email_check", "tfa_type": by, "secret": reference, "user": view(&user) })));
         }
         sessions::refuse_without_factor(&pool, &user).await?;
         (pool.begin().await?, user)

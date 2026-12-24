@@ -8,34 +8,39 @@ import { z } from "zod";
 
 import { AccessForm, required } from "@/components/form";
 import { Button } from "@/components/ui/button";
-import { api } from "@/lib/api";
+import { api, type FurtherStep } from "@/lib/api";
 
 const SCHEMA = z.object({ username: required("user name"), password: z.string().min(1, "Enter the password") });
 const CODE_SCHEMA = z.object({ code: required("code") });
 
+const DESCRIPTIONS = {
+  app: "Enter the code of your authenticator app, or one of your recovery codes.",
+  email: "Enter the code that was sent to your email address. It works for 5 minutes.",
+} as const;
+
 export default function SignInPage() {
   const router = useRouter();
   const queries = useQueryClient();
-  const [reference, setReference] = useState<string>();
+  const [step, setStep] = useState<FurtherStep>();
   const enter = () => {
     queries.clear();
     router.replace("/users");
   };
-  if (reference !== undefined) {
+  if (step) {
     return (
       <AccessForm
         key="code"
         title="Enter your code"
-        description="Enter the code of your authenticator app, or one of your recovery codes."
+        description={DESCRIPTIONS[step.by]}
         schema={CODE_SCHEMA}
         fields={[{ name: "code", label: "Code", autoComplete: "one-time-code", autoFocus: true }]}
         action="Continue"
         send={async ({ code = "" }) => {
-          await api.finishSignIn({ reference, code });
+          await api.finishSignIn({ reference: step.reference, code });
           enter();
         }}
       >
-        <Button variant="link" className="justify-self-start px-0" onClick={() => setReference(undefined)}>
+        <Button variant="link" className="justify-self-start px-0" onClick={() => setStep(undefined)}>
           Start again
         </Button>
       </AccessForm>
@@ -57,7 +62,7 @@ export default function SignInPage() {
         if (further === undefined) {
           enter();
         } else {
-          setReference(further);
+          setStep(further);
         }
       }}
     >

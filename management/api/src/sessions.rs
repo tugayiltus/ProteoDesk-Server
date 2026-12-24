@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::accounts::{self, User};
+use crate::accounts::{self, Factor, User};
 use crate::audit::{self, Event};
 use crate::http::{ApiError, Input};
+use crate::mail::{self, Mailer};
 use crate::second_factor::{self, Keys};
 use crate::secrets;
 
@@ -27,7 +28,7 @@ const CLIENT_SECONDS: i32 = 30 * 24 * 60 * 60;
 pub const SIGNED_OUT: ApiError = ApiError::Unauthorized("Sign in to continue");
 
 /// How long and for how many codes the further step stays open.
-const STEP_SECONDS: i32 = 5 * 60;
+pub const STEP_SECONDS: i32 = 5 * 60;
 const STEP_TRIES: i32 = 5;
 /// Failed attempts allowed for one user name from one address in the window.
 const MAX_FAILURES: i64 = 10;
@@ -248,12 +249,17 @@ pub struct Credentials {
 pub async fn sign_in(
     State(pool): State<PgPool>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
+    mailer: Mailer,
     Input(credentials): Input<Credentials>,
 ) -> Result<Response, ApiError> {
     let user = check_password(&pool, address, &credentials.username, credentials.password).await?;
-    if user.totp_since.is_some() {
-        let reference = begin_step(&pool, &user, Kind::Console).await?;
-        return Ok(Json(json!({ "step": "code", "reference": reference })).into_response());
+    if let Some(factor) = user.factor() {
+        let reference = begin_step(&pool, &mailer, &user, factor, Kind::Console).await?;
+        let by = match factor {
+            Factor::App => "app",
+            Factor::Email => "email",
+        };
+        return Ok(Json(json!({ "step": "code", "by": by, "reference": reference })).into_response());
     }
     open_console(pool.begin().await?, &user).await
 }
@@ -278,61 +284,86 @@ async fn open_console(mut transaction: Transaction<'static, Postgres>, user: &Us
 }
 
 /// The account must still be the one whose password was checked: enabled, with the same password
-/// and with or without a second factor as before. The row lock orders this against a parallel
+/// and with the same second factor as before. The row lock orders this against a parallel
 /// change, which ends all sessions and steps.
-const UNCHANGED: &str = "id = $2 AND disabled_at IS NULL AND password_hash IS NOT DISTINCT FROM $5 AND (totp_since IS NOT NULL) = $6 FOR SHARE";
+const UNCHANGED: &str = "id = $2 AND disabled_at IS NULL AND password_hash IS NOT DISTINCT FROM $5 AND (totp_since IS NOT NULL) = $6 \
+                         AND email IS NOT DISTINCT FROM $7 FOR SHARE";
 
 /// Notes a correct password and returns the reference for the code that is still missing.
-pub async fn begin_step(pool: &PgPool, user: &User, kind: Kind) -> Result<String, ApiError> {
+pub async fn begin_step(pool: &PgPool, mailer: &Mailer, user: &User, factor: Factor, kind: Kind) -> Result<String, ApiError> {
     let reference = secrets::new_token()?;
+    let mail = match (factor, &user.email) {
+        (Factor::Email, Some(address)) => Some((mail::valid_address(address)?, mail::new_code()?)),
+        _ => None,
+    };
+    let code_hash = mail.as_ref().map(|(_, code)| mail::code_hash(&reference, code));
     sqlx::query("DELETE FROM sign_in_steps WHERE expires_at <= now()").execute(pool).await?;
     let created = sqlx::query(AssertSqlSafe(format!(
-        "INSERT INTO sign_in_steps (reference_hash, user_id, kind, expires_at) \
-         SELECT $1, id, $3, now() + make_interval(secs => $4) FROM users WHERE {UNCHANGED}"
+        "INSERT INTO sign_in_steps (reference_hash, user_id, kind, expires_at, code_hash) \
+         SELECT $1, id, $3, now() + make_interval(secs => $4), $8 FROM users WHERE {UNCHANGED}"
     )))
     .bind(secrets::digest(&reference))
     .bind(user.id)
     .bind(kind.name())
     .bind(f64::from(STEP_SECONDS))
     .bind(&user.password_hash)
-    .bind(true)
+    .bind(user.totp_since.is_some())
+    .bind(&user.email)
+    .bind(code_hash)
     .execute(pool)
     .await?;
     if created.rows_affected() == 0 {
         return Err(refused());
     }
+    if let Some((address, code)) = mail {
+        let sent = mailer
+            .send(user.id, address, "Your sign-in code", mail::code_text("sign in to ProteoDesk", &code))
+            .await;
+        if sent.is_err() {
+            sqlx::query("DELETE FROM sign_in_steps WHERE reference_hash = $1")
+                .bind(secrets::digest(&reference))
+                .execute(pool)
+                .await?;
+        }
+        sent?;
+    }
     Ok(reference)
+}
+
+/// Uses one try of an open step and returns its account. Counted before the check, so parallel
+/// guesses cannot pass the limit.
+pub async fn take_try(pool: &PgPool, reference: &str, kind: &str) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "UPDATE sign_in_steps SET tries = tries + 1 \
+         WHERE reference_hash = $1 AND kind = $2 AND tries < $3 AND expires_at > now() RETURNING user_id",
+    )
+    .bind(secrets::digest(reference))
+    .bind(kind)
+    .bind(STEP_TRIES)
+    .fetch_optional(pool)
+    .await
 }
 
 /// Checks the code and returns the locked account. The caller opens the session in the same transaction.
 pub async fn finish_step(pool: &PgPool, keys: &Keys, kind: Kind, reference: &str, code: &str) -> Result<(Transaction<'static, Postgres>, User), ApiError> {
     const WRONG_CODE: ApiError = ApiError::Unauthorized("The code is wrong or no longer valid. Sign in again if this stays so.");
-    let reference = secrets::digest(reference);
-    // Counted before the check, so parallel guesses cannot pass the limit.
-    let id: Uuid = sqlx::query_scalar(
-        "UPDATE sign_in_steps SET tries = tries + 1 \
-         WHERE reference_hash = $1 AND kind = $2 AND tries < $3 AND expires_at > now() RETURNING user_id",
-    )
-    .bind(&reference)
-    .bind(kind.name())
-    .bind(STEP_TRIES)
-    .fetch_optional(pool)
-    .await?
-    .ok_or(WRONG_CODE)?;
+    let id = take_try(pool, reference, kind.name()).await?.ok_or(WRONG_CODE)?;
     // For the account, because whoever knows the password can start again as often as they like.
     let attempts = secrets::digest(&format!("code\n{id}"));
     count_attempt(pool, &attempts).await?;
 
     let mut transaction = pool.begin().await?;
     let user = accounts::lock_user(&mut transaction, id).await?;
-    let open = sqlx::query("DELETE FROM sign_in_steps WHERE reference_hash = $1")
-        .bind(&reference)
-        .execute(&mut *transaction)
-        .await?;
-    if open.rows_affected() == 0 {
-        return Err(WRONG_CODE);
-    }
-    if !second_factor::use_code(&mut transaction, keys, &user, code, matches!(kind, Kind::Console)).await? {
+    let sent: Option<Vec<u8>> = sqlx::query_scalar("DELETE FROM sign_in_steps WHERE reference_hash = $1 RETURNING code_hash")
+        .bind(secrets::digest(reference))
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(WRONG_CODE)?;
+    let right = match sent {
+        Some(sent) => sent == mail::code_hash(reference, code),
+        None => second_factor::use_code(&mut transaction, keys, &user, code, matches!(kind, Kind::Console)).await?,
+    };
+    if !right {
         transaction.rollback().await?;
         record_refusal(pool, &user, "wrong code").await?;
         return Err(WRONG_CODE);
@@ -396,7 +427,7 @@ pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind) -> Res
     sqlx::query("DELETE FROM sessions WHERE expires_at <= now()").execute(&mut *connection).await?;
     let created = sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO sessions (token_hash, user_id, kind, expires_at, second_factor) \
-         SELECT $1, id, $3, now() + make_interval(secs => $4), $6 FROM users WHERE {UNCHANGED}"
+         SELECT $1, id, $3, now() + make_interval(secs => $4), totp_since IS NOT NULL OR email IS NOT NULL FROM users WHERE {UNCHANGED}"
     )))
     .bind(secrets::digest(&token))
     .bind(user.id)
@@ -404,6 +435,7 @@ pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind) -> Res
     .bind(f64::from(kind.seconds()))
     .bind(&user.password_hash)
     .bind(user.totp_since.is_some())
+    .bind(&user.email)
     .execute(&mut *connection)
     .await?;
     if created.rows_affected() == 0 {

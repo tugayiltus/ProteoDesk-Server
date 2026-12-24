@@ -1,11 +1,14 @@
 "use client";
 
+import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
 
 import { Console } from "@/components/console";
-import { Field, TextForm } from "@/components/form";
+import { Field, TextForm, required } from "@/components/form";
 import { ErrorMessage } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -30,6 +33,7 @@ function MyAccount() {
       <h1 className="text-xl font-semibold">My account</h1>
       <ErrorMessage error={account.error} />
       {account.data && <SecondFactor account={account.data} />}
+      {account.data && <EmailCode account={account.data} />}
       <Sessions />
     </>
   );
@@ -48,24 +52,22 @@ function SecondFactor({ account }: { account: Account }) {
     codes: async (password) => setCodes(await api.replaceRecoveryCodes(password)),
     remove: api.removeSecondFactor,
   };
-  const choices: Wanted[] = account.second_factor ? ["codes", "remove"] : ["start"];
-  const usable = account.available || account.second_factor;
+  const choices: Wanted[] = account.app ? ["codes", "remove"] : ["start"];
+  const usable = account.available || account.app;
   return (
     <section aria-labelledby="second-factor" className="grid gap-3">
       <h2 id="second-factor" className="font-semibold">
         Second factor
       </h2>
       <p role="status" className="text-sm">
-        {account.second_factor
-          ? `The second factor is on. ${account.recovery_codes} recovery codes are left.`
-          : "The second factor is off. Only the password protects this account."}
+        {state(account)}
       </p>
       {account.required && !account.second_factor && (
         <p className="text-sm font-medium">This account needs a second factor. Set it up to use the rest.</p>
       )}
       {!usable && (
         <p className="text-sm text-muted-foreground">
-          It cannot be set up, because the service has no key for secrets. Ask an administrator.
+          An authenticator app cannot be set up, because the service has no key for secrets. Ask an administrator.
         </p>
       )}
       {usable && !wanted && !secret && (
@@ -121,6 +123,122 @@ function SecondFactor({ account }: { account: Account }) {
       )}
       <RecoveryCodes codes={codes} onClose={() => setCodes(undefined)} />
     </section>
+  );
+}
+
+function state({ app, email, recovery_codes }: Account) {
+  if (app) {
+    return `The second factor is on. ${recovery_codes} recovery codes are left.`;
+  }
+  return email
+    ? `The second factor is on. Codes go to ${email}.`
+    : "The second factor is off. Only the password protects this account.";
+}
+
+const ADDRESS_SCHEMA = z.object({
+  address: required("email address"),
+  password: z.string().min(1, "Enter the password"),
+});
+
+function EmailCode({ account }: { account: Account }) {
+  const [wanted, setWanted] = useState<"address" | "remove">();
+  const [sent, setSent] = useState<{ reference: string; address: string }>();
+  const refresh = useRefresh("account", "own-sessions");
+  const close = () => {
+    setWanted(undefined);
+    setSent(undefined);
+  };
+  const done = () => {
+    close();
+    return refresh();
+  };
+  return (
+    <section aria-labelledby="email-code" className="grid gap-3">
+      <h2 id="email-code" className="font-semibold">
+        Second factor by email
+      </h2>
+      <p className="text-sm text-muted-foreground">
+        {account.email && account.app
+          ? `Codes go to ${account.email} only after the authenticator app is removed.`
+          : "An authenticator app is safer. A code by email is for accounts without one."}
+      </p>
+      {!account.mail && (
+        <p className="text-sm text-muted-foreground">The service cannot send email yet. Ask an administrator.</p>
+      )}
+      {!wanted && !sent && (
+        <div className="flex gap-2">
+          {account.mail && (
+            <Button variant="outline" onClick={() => setWanted("address")}>
+              {account.email ? "Change address" : "Add address"}
+            </Button>
+          )}
+          {account.email && (
+            <Button variant="outline" onClick={() => setWanted("remove")}>
+              Remove address
+            </Button>
+          )}
+        </div>
+      )}
+      {(wanted ?? sent) && (
+        <div role="group" aria-labelledby="email-code" className="grid max-w-md gap-3 rounded-md border p-4">
+          {sent && (
+            <>
+              <p className="text-sm">A code was sent to {sent.address}. It works for 5 minutes.</p>
+              <TextForm
+                label="Code"
+                action="Confirm"
+                send={(code) => api.confirmEmail({ reference: sent.reference, code })}
+                onSent={done}
+              />
+            </>
+          )}
+          {!sent && <p className="text-sm text-muted-foreground">This ends the other sessions of this account.</p>}
+          {!sent && wanted === "address" && <AddressForm onSent={setSent} />}
+          {!sent && wanted === "remove" && (
+            <TextForm label="Password" type="password" action="Continue" send={api.removeEmail} onSent={done} />
+          )}
+          <Button variant="ghost" className="justify-self-start" onClick={close}>
+            Cancel
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AddressForm({ onSent }: { onSent: (sent: { reference: string; address: string }) => void }) {
+  const { register, handleSubmit, formState } = useForm({
+    resolver: zodResolver(ADDRESS_SCHEMA),
+    defaultValues: { address: "", password: "" },
+  });
+  const { mutate, isPending, error } = useMutation({
+    mutationFn: async (input: z.infer<typeof ADDRESS_SCHEMA>) => ({
+      reference: await api.askEmail(input),
+      address: input.address,
+    }),
+    onSuccess: onSent,
+  });
+  return (
+    <form noValidate className="grid gap-3" onSubmit={handleSubmit((values) => mutate(values))}>
+      <Field
+        label="Email address"
+        type="email"
+        autoComplete="email"
+        {...register("address")}
+        error={formState.errors.address}
+      />
+      <Field
+        label="Password"
+        type="password"
+        autoComplete="current-password"
+        {...register("password")}
+        error={formState.errors.password}
+      />
+      <ErrorMessage error={error} />
+      <Button type="submit" variant="outline" className="justify-self-start" disabled={isPending}>
+        Send code
+      </Button>
+    </form>
   );
 }
 

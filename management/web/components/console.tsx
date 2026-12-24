@@ -36,6 +36,7 @@ const PAGES = [
   { href: "/audit", label: "Administration log", allowed: () => false },
   { href: "/address-books", label: "Address books", allowed: (session: Session) => session.address_books },
   { href: "/tokens", label: "API tokens", allowed: () => false },
+  { href: "/mail", label: "Email", allowed: () => false },
   { href: "/account", label: "My account", allowed: () => true },
 ] as const;
 

@@ -18,6 +18,21 @@ const ACCOUNT = USER.extend({
   required: z.boolean(),
   /** Whether the service has the key that it needs to store a second factor. */
   available: z.boolean(),
+  /** Whether an authenticator app is set up. It comes before the email. */
+  app: z.boolean(),
+  /** The verified address for codes. */
+  email: z.string().nullable(),
+  /** Whether the service can send email. */
+  mail: z.boolean(),
+});
+/** How the connection to the mail server is encrypted, in the words of the API and of the console. */
+export const SECURITY = { tls: "TLS from the start", starttls: "STARTTLS" } as const;
+const MAIL_SETTINGS = z.object({
+  host: z.string(),
+  port: z.number(),
+  security: z.enum(["tls", "starttls"]),
+  username: z.string().nullable(),
+  sender: z.string(),
 });
 const RECOVERY_CODES = z.object({ recovery_codes: z.array(z.string()) });
 const OWN_SESSION = z.object({
@@ -44,7 +59,7 @@ const SESSION = z.object({
   address_books: z.boolean(),
   csrf_token: z.string(),
 });
-const FURTHER_STEP = z.object({ step: z.literal("code"), reference: z.string() });
+const FURTHER_STEP = z.object({ step: z.literal("code"), by: z.enum(["app", "email"]), reference: z.string() });
 const NAMED = z.object({ id: z.string(), name: z.string() });
 const USER_GROUP = NAMED.extend({ members_visible: z.boolean(), members: z.number(), manageable: z.boolean() });
 const RIGHTS_HOLDER = z.object({ user_id: z.string(), username: z.string(), rights: z.array(RIGHT) });
@@ -251,6 +266,8 @@ const ERROR = z.object({ error: z.string() });
 export type User = z.infer<typeof USER>;
 export type Account = z.infer<typeof ACCOUNT>;
 export type Needed = z.infer<typeof SIGN_IN_SETTINGS>["second_factor"];
+export type FurtherStep = z.infer<typeof FURTHER_STEP>;
+export type MailSettings = z.infer<typeof MAIL_SETTINGS>;
 export type Right = z.infer<typeof RIGHT>;
 export type Session = User & { rights: Right[]; address_books: boolean };
 export type UserGroup = z.infer<typeof USER_GROUP>;
@@ -363,12 +380,12 @@ export const api = {
   setUp: (input: { code: string; username: string; password: string }) => call("POST", "/setup", input),
   acceptInvite: (input: { code: string; password: string }) => call("POST", "/invites/accept", input),
   session: async () => openSession(await call("GET", "/session")),
-  /** Opens a session, or returns the reference for the code that is still missing. */
+  /** Opens a session, or returns the further step that is still missing. */
   signIn: async (input: { username: string; password: string }) => {
     const reply = await call("POST", "/session", input);
     const further = FURTHER_STEP.safeParse(reply);
     if (further.success) {
-      return further.data.reference;
+      return further.data;
     }
     openSession(reply);
   },
@@ -383,10 +400,19 @@ export const api = {
   replaceRecoveryCodes: async (password: string) =>
     RECOVERY_CODES.parse(await call("POST", "/me/recovery-codes", { password })).recovery_codes,
   removeSecondFactor: (password: string) => call("DELETE", "/me/second-factor", { password }),
+  /** Sends a code to the address and returns the reference for it. */
+  askEmail: async (input: { password: string; address: string }) =>
+    z.object({ reference: z.string() }).parse(await call("POST", "/me/email", input)).reference,
+  confirmEmail: (input: { reference: string; code: string }) => call("POST", "/me/email/confirm", input),
+  removeEmail: (password: string) => call("DELETE", "/me/email", { password }),
   ownSessions: async () => z.object({ items: z.array(OWN_SESSION) }).parse(await call("GET", "/me/sessions")).items,
   endOwnSession: (id: string) => call("DELETE", `/me/sessions/${id}`),
   signInSettings: async () => SIGN_IN_SETTINGS.parse(await call("GET", "/sign-in-settings")),
   setSignInSettings: (second_factor: Needed) => call("PUT", "/sign-in-settings", { second_factor }),
+  mailSettings: async () => MAIL_SETTINGS.nullable().parse(await call("GET", "/mail")),
+  saveMailSettings: (input: Omit<MailSettings, "username"> & { username?: string; password?: string }) =>
+    call("PUT", "/mail", input),
+  testMail: (to: string) => call("POST", "/mail/test", { to }),
   resetSecondFactor: (id: string) => call("DELETE", `/users/${id}/second-factor`),
   users: (page: number) => readPage("/users", USER.extend({ manageable: z.boolean() }), page),
   invite: async (input: { username: string; display_name?: string; is_admin: boolean; user_group_id?: string }) =>

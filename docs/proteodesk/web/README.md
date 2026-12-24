@@ -40,6 +40,20 @@ Expected result: **The second factor is on**. Your other sessions have ended. Fr
 
 Without the app, enter a recovery code in the console. Recovery codes do not work in the client. **New recovery codes** replaces all old ones, and **Remove** turns the second factor off. Both need your password.
 
+### Without an app: a code by email
+
+An authenticator app is safer. This way needs [email to be set up](#set-up-email).
+
+1. Open **My account** and select **Add address**.
+2. Enter your email address and your password and select **Send code**.
+3. Enter the **Code** from the message within 5 minutes and select **Confirm**.
+
+Expected result: **The second factor is on** with your address. Your other sessions have ended. From now on every sign-in in the console and in the RustDesk client sends a new code to this address. A code works once, for 5 minutes, and takes five tries. There are at most 10 messages in 15 minutes.
+
+If you set up an app later, only the app counts. **Remove address** turns the code by email off.
+
+### Your sessions
+
 **Sessions** on the same page lists where you are signed in. **End** closes one of these sessions.
 
 ## Require a second factor
@@ -51,7 +65,27 @@ Global administrators only.
 
 The change works at once. Sessions that were opened without a second factor end for the accounts that need one. These people sign in to the console and set it up under **My account**. Until then the client refuses their sign-in.
 
-If someone lost the app and the recovery codes, select **Reset second factor** next to the account. All its sessions end, and the password alone is enough again. Make sure first that the request really comes from that person.
+If someone lost the app and the recovery codes, or cannot read the email address any more, select **Reset second factor** next to the account. This removes the app and the address. All its sessions end, and the password alone is enough again. Make sure first that the request really comes from that person.
+
+## Set up email
+
+Global administrators only. The service sends codes for the sign-in through your mail server. The connection must be encrypted, and the certificate of the mail server must be valid for its name.
+
+1. Open **Email** and enter the **Mail server**, the **Port** and the **Encryption**. Port 465 is usual for **TLS from the start**, port 587 for **STARTTLS**.
+2. Enter the **User name** and the **Password** if the mail server needs a sign-in. The server operator must have [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets).
+3. Enter the **Sender** address and select **Save**.
+4. Enter your own address under **Send a test message to** and select **Send**.
+
+Expected result: **The message was sent**, and it arrives. The password is never shown again. If you change the server, the port or the user name, enter it again.
+
+While the mail server does not work, people who use a code by email cannot sign in. Keep an authenticator app for at least one administrator.
+
+| Message | What to do |
+| --- | --- |
+| The mail server cannot be reached | Check the name, the port and the firewall |
+| The mail server did not answer in time | Check the port and the encryption. The service stops after 15 seconds |
+| The mail server has no valid certificate for this name | Enter the name that is in the certificate. For your own certificate authority see [the settings of the service](../server/README.md#run-the-management-api-for-a-test) |
+| The mail server does not offer the encryption that is needed | Choose the other **Encryption**, or turn on encryption at the mail server |
 
 ## Add an account
 
@@ -276,4 +310,4 @@ To use a token, see the [client deployment guide](../../../../client/docs/proteo
 
 ## Not available yet
 
-MFA, update sources, approvals of versions and the progress of installations have no page yet.
+Update sources, approvals of versions and the progress of installations have no page yet.

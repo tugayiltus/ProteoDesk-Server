@@ -20,6 +20,8 @@ pub enum ApiError {
     Unknown(&'static str),
     Conflict(&'static str),
     TooManyRequests,
+    /// Another server that this needs does not work.
+    Unavailable(&'static str),
     Internal(anyhow::Error),
 }
 
@@ -45,6 +47,7 @@ impl IntoResponse for ApiError {
             Self::Unknown(message) => (StatusCode::NOT_FOUND, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Try again later."),
+            Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             Self::Internal(error) => {
                 tracing::error!("request failed: {error:#}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal error")

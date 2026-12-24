@@ -17,6 +17,7 @@ mod events;
 mod groups;
 mod http;
 mod logs;
+mod mail;
 mod notes;
 pub mod retention;
 mod second_factor;
@@ -56,6 +57,10 @@ pub fn router(pool: PgPool) -> Router {
         .route("/me", get(second_factor::show))
         .route("/me/second-factor", post(second_factor::start).delete(second_factor::remove))
         .route("/me/second-factor/confirm", post(second_factor::confirm))
+        .route("/me/email", post(second_factor::ask_email).delete(second_factor::remove_email))
+        .route("/me/email/confirm", post(second_factor::confirm_email))
+        .route("/mail", get(mail::show).put(mail::save))
+        .route("/mail/test", post(mail::test))
         .route("/me/recovery-codes", post(second_factor::replace_recovery_codes))
         .route("/me/sessions", get(second_factor::own_sessions))
         .route("/me/sessions/{id}", delete(second_factor::end_own_session))
@@ -176,6 +181,11 @@ pub fn accept_service(router: Router, secret: &str) -> anyhow::Result<Router> {
         "the service secret needs at least {MIN_SECRET_BYTES} characters"
     );
     Ok(router.layer(Extension(admission::ServiceSecret(secrets::digest(secret)))))
+}
+
+/// Trusts this certificate for the mail server, besides those that the operating system trusts.
+pub fn trust_mail_server(router: Router, pem: &str) -> anyhow::Result<Router> {
+    Ok(router.layer(Extension(mail::Authority::from_pem(pem)?)))
 }
 
 /// Lets devices prove their key to the service at this address (ADR-0010). It must be the text that

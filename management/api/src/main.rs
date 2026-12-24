@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use proteodesk_management::vault::{self, KEY_FILE, Keyring};
-use proteodesk_management::{accept_devices, accept_service, accounts, behind_proxy, keep_secrets, limit_books, retention, router};
+use proteodesk_management::{accept_devices, accept_service, accounts, behind_proxy, keep_secrets, limit_books, retention, router, trust_mail_server};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -64,6 +64,10 @@ async fn main() -> anyhow::Result<()> {
     let mut app = router(pool);
     if let Some(keyring) = keyring {
         app = keep_secrets(app, keyring);
+    }
+    if let Some(path) = env::var_os("PROTEODESK_MAIL_CA_FILE") {
+        let pem = std::fs::read_to_string(&path).context("cannot read PROTEODESK_MAIL_CA_FILE")?;
+        app = trust_mail_server(app, &pem).context("PROTEODESK_MAIL_CA_FILE is not usable")?;
     }
     if let Ok(entries) = env::var("PROTEODESK_MAX_BOOK_ENTRIES") {
         let entries: NonZeroU32 = entries.parse().context("PROTEODESK_MAX_BOOK_ENTRIES is not a number above 0")?;

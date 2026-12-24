@@ -89,6 +89,7 @@ Prerequisites: Rust 1.100 or newer, a C compiler, Docker and `curl`. Run all ste
 | `PROTEODESK_TRUSTED_PROXY` | IP address of your reverse proxy, as the API sees it. Set it only when a proxy is in front. The API then takes the client address from the last `X-Forwarded-For` entry of requests from that address |
 | `PROTEODESK_SERVICE_SECRET` | Lets the ID server ask who may connect. At least 32 characters. Without it, these questions are refused. See [connections](#let-the-server-decide-who-may-connect) |
 | `PROTEODESK_SECRETS_KEY_FILE` | File with the key that seals stored secrets. See [the key for secrets](#create-and-change-the-key-for-secrets) |
+| `PROTEODESK_MAIL_CA_FILE` | File with certificates in PEM format. The API trusts them for the mail server, in addition to those of the operating system. Only for your own certificate authority |
 | `PROTEODESK_MAX_BOOK_ENTRIES` | Most entries in one address book, personal ones included. A number above 0. Default: no limit |
 
 Without `PROTEODESK_TRUSTED_PROXY`, everyone behind the proxy shares one address for the sign-in limit. Never set it to an address that other people can send from.
