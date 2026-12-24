@@ -136,8 +136,9 @@ impl Log for Row {
              CASE WHEN NOT c.allowed THEN 'refused' WHEN s.sessions = 0 THEN 'allowed' \
              WHEN s.started_at IS NULL THEN CASE WHEN s.open > 0 THEN 'reached' ELSE 'not_authorized' END \
              WHEN s.running > 0 THEN 'started' ELSE 'ended' END AS state, \
-             (SELECT CASE WHEN o.confirmed_at IS NOT NULL THEN 'confirmed' WHEN o.expires_at > now() THEN 'waiting' ELSE 'expired' END \
-             FROM disconnect_orders o JOIN connection_sessions s ON s.id = o.session_id WHERE s.connection_id = c.id ORDER BY s.id DESC LIMIT 1) AS disconnect, \
+             (SELECT CASE WHEN bool_or(o.confirmed_at IS NULL AND o.expires_at > now()) THEN 'waiting' \
+             WHEN bool_and(o.confirmed_at IS NOT NULL) THEN 'confirmed' WHEN bool_or(o.confirmed_at IS NULL AND o.expires_at <= now()) THEN 'expired' END \
+             FROM connection_sessions s LEFT JOIN disconnect_orders o ON o.session_id = s.id WHERE s.connection_id = c.id) AS disconnect, \
              (SELECT coalesce(jsonb_agg(jsonb_build_object('author', author_name, 'text', text, 'changed_at', changed_at) ORDER BY changed_at), '[]') \
              FROM connection_notes WHERE connection_id = c.id) AS notes \
              FROM connections c CROSS JOIN LATERAL (SELECT count(*) AS sessions, min(authorized_at) AS started_at, max(ended_at) AS ended_at, \

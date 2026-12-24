@@ -140,6 +140,21 @@ async fn only_an_end_with_proof_stops_orders(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_new_session_after_a_confirmed_end_can_be_ended_too(pool: PgPool) {
+    let w = world(pool).await;
+    w.order().await;
+    w.sql("UPDATE disconnect_orders SET confirmed_at = now()").await;
+    assert_eq!(w.row().await["disconnect"], "confirmed");
+    w.sql("INSERT INTO connection_sessions (connection_id, conn_id, authorized_at) SELECT id, 8, now() FROM connections")
+        .await;
+    assert_eq!((&w.row().await["disconnect"], &w.row().await["state"]), (&Value::Null, &json!("started")));
+    assert_eq!(w.order().await.status, StatusCode::ACCEPTED);
+    assert_eq!(w.row().await["disconnect"], "waiting");
+    w.sql("UPDATE disconnect_orders SET confirmed_at = now()").await;
+    assert_eq!(w.row().await["disconnect"], "confirmed");
+}
+
+#[sqlx::test]
 async fn only_verified_devices_and_global_administrators_disconnect(pool: PgPool) {
     let w = world(pool).await;
     let path = format!("/connections/{}/disconnect", w.connection);
