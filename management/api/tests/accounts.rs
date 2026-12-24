@@ -443,3 +443,16 @@ async fn the_attempt_limit_sees_through_the_trusted_proxy_only(pool: PgPool) {
     }
     assert_eq!(wrong_sign_in(&app, "198.51.100.9:1000", "203.0.113.99").await, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[sqlx::test]
+async fn the_attempt_limit_counts_an_ipv6_network_as_one_address(pool: PgPool) {
+    admin(&pool).await;
+    let app = proteodesk_management::router(pool);
+    // One machine usually has a whole /64 to itself.
+    let mut last = StatusCode::OK;
+    for host in 1..=20 {
+        last = wrong_sign_in(&app, &format!("[2001:db8:0:1::{host:x}]:1000"), "").await;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(wrong_sign_in(&app, "[2001:db8:0:2::1]:1000", "").await, StatusCode::UNAUTHORIZED);
+}

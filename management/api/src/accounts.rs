@@ -344,10 +344,14 @@ pub async fn invite_again(staff: Staff, State(pool): State<PgPool>, Path(id): Pa
     if user.password_hash.is_some() {
         return Err(ApiError::Conflict("This account already has a password"));
     }
-    // Whoever holds the code can become this account and use the access of all its groups.
+    // Whoever holds the code can become this account and use the access of all its groups,
+    // its devices and its address books.
     let covered: bool = sqlx::query_scalar(
         "SELECT $1 IS NULL OR NOT EXISTS (SELECT FROM user_group_members m WHERE m.user_id = $2 AND NOT EXISTS (\
-         SELECT FROM admin_rights r WHERE r.user_id = $1 AND r.user_group_id = m.user_group_id AND r.name = $3))",
+         SELECT FROM admin_rights r WHERE r.user_id = $1 AND r.user_group_id = m.user_group_id AND r.name = $3)) \
+         AND NOT EXISTS (SELECT FROM devices WHERE owner_id = $2) \
+         AND NOT EXISTS (SELECT FROM address_books WHERE owner_id = $2) \
+         AND NOT EXISTS (SELECT FROM address_book_shares WHERE user_id = $2)",
     )
     .bind(staff.limit())
     .bind(user.id)
@@ -355,7 +359,7 @@ pub async fn invite_again(staff: Staff, State(pool): State<PgPool>, Path(id): Pa
     .fetch_one(&mut *transaction)
     .await?;
     if !covered {
-        return Err(ApiError::Forbidden("This account is also in a group you do not manage"));
+        return Err(ApiError::Forbidden("This account already has access that you do not manage"));
     }
     let code = issue_code(&mut transaction, Some(user.id), INVITE_HOURS).await?;
     let event = Event {

@@ -451,6 +451,22 @@ async fn a_device_assigner_cannot_widen_access_beyond_the_group(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_device_assigner_cannot_take_a_device_out_of_a_group_of_others(pool: PgPool) {
+    let w = world(&pool).await;
+    let lab = w.device_group("Lab", &w.support).await;
+    let shop = w.device_group("Shop", &w.sales).await;
+    let ada = w.ada_with(&["assign_devices"]).await;
+    let ben_pc = device(&pool, "ben").await;
+    // The group may carry a strategy that this administrator cannot see or change.
+    assert_eq!(assign(&w.root, &ben_pc, json!(shop)).await, StatusCode::OK);
+    for group in [Value::Null, json!(lab)] {
+        assert_eq!(assign(&ada, &ben_pc, group).await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(assign(&w.root, &ben_pc, json!(lab)).await, StatusCode::OK);
+    assert_eq!(assign(&ada, &ben_pc, Value::Null).await, StatusCode::OK);
+}
+
+#[sqlx::test]
 async fn a_wrong_owner_can_be_corrected(pool: PgPool) {
     let w = world(&pool).await;
     let ben_pc = device(&pool, "ben").await;
@@ -511,6 +527,41 @@ async fn an_invitation_is_not_reissued_by_someone_who_manages_only_one_of_its_gr
     assert_eq!(ada.post(&invite, Value::Null).await.status, StatusCode::OK);
     // Whoever has the code becomes that account, with everything Sales may see.
     put(&w.root, &format!("/user-groups/{}/members/{dan}", w.sales), Value::Null).await;
+    assert_eq!(ada.post(&invite, Value::Null).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(w.root.post(&invite, Value::Null).await.status, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn an_invitation_is_not_reissued_for_an_account_that_already_holds_something(pool: PgPool) {
+    let w = world(&pool).await;
+    let ada = w.ada_with(&["manage_members"]).await;
+    let new = json!({ "username": "dan", "user_group_id": w.support });
+    let dan = w.root.post("/users", new).await.body["id"].as_str().unwrap().to_owned();
+    let invite = format!("/users/{dan}/invite");
+
+    let ben_pc = format!("/devices/{}", device(&pool, "ben").await);
+    for (owner, status) in [(&dan, StatusCode::FORBIDDEN), (&w.ben, StatusCode::OK)] {
+        assert_eq!(w.root.call(Method::PATCH, &ben_pc, json!({ "owner_id": owner })).await.status, StatusCode::OK);
+        assert_eq!(ada.post(&invite, Value::Null).await.status, status);
+    }
+
+    let book: uuid::Uuid = create(&w.root, "/address-books", json!({ "name": "Servers" })).await.parse().unwrap();
+    let dan: uuid::Uuid = dan.parse().unwrap();
+    sqlx::query("INSERT INTO address_book_shares (id, book_id, user_id, rule) VALUES ($1, $1, $2, 1)")
+        .bind(book)
+        .bind(dan)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ada.post(&invite, Value::Null).await.status, StatusCode::FORBIDDEN);
+    sqlx::query("DELETE FROM address_book_shares").execute(&pool).await.unwrap();
+    assert_eq!(ada.post(&invite, Value::Null).await.status, StatusCode::OK);
+    sqlx::query("UPDATE address_books SET owner_id = $2 WHERE id = $1")
+        .bind(book)
+        .bind(dan)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(ada.post(&invite, Value::Null).await.status, StatusCode::FORBIDDEN);
     assert_eq!(w.root.post(&invite, Value::Null).await.status, StatusCode::OK);
 }

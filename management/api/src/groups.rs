@@ -372,14 +372,22 @@ const ASSIGNABLE_GROUPS: &str = "($1 IS NULL OR (EXISTS (SELECT FROM device_grou
 /// stay as they are until the transaction ends.
 pub async fn assignable(connection: &mut PgConnection, staff: &Staff, id: Uuid) -> Result<String, ApiError> {
     let name = Kind::Device.lock(connection, id, "FOR SHARE").await?;
-    let allowed: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+    if is_assignable(connection, staff, id).await? {
+        Ok(name)
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+/// Whether this administrator may assign devices to a group. Takes no lock.
+pub async fn is_assignable(connection: &mut PgConnection, staff: &Staff, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT FROM device_groups g WHERE g.id = $2 AND {ASSIGNABLE_GROUPS})"
     )))
     .bind(staff.limit())
     .bind(id)
     .fetch_one(connection)
-    .await?;
-    if allowed { Ok(name) } else { Err(ApiError::NotFound) }
+    .await
 }
 
 pub async fn device_groups(staff: Staff, State(pool): State<PgPool>, page: Page) -> Result<Json<Value>, ApiError> {

@@ -339,6 +339,12 @@ pub async fn update(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uui
         .fetch_optional(&mut *transaction)
         .await?
         .ok_or(ApiError::NotFound)?;
+    // The present group may carry a strategy or grants that this administrator does not manage.
+    if let (Some(_), Some(group)) = (&new_group, before.device_group_id)
+        && !groups::is_assignable(&mut transaction, &staff, group).await?
+    {
+        return Err(ApiError::Forbidden("You cannot move a device out of this device group"));
+    }
     let reassigned = reassign(&mut transaction, &before, new_group, new_owner.as_ref(), staff.actor(), None).await?;
     let switched = set_disabled(&mut transaction, &before, input.disabled, staff.actor()).await?;
     if !reassigned && !switched {

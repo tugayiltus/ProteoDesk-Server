@@ -1,6 +1,6 @@
 //! Password checks and opaque, revocable sessions for the console and native clients.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use axum::Json;
 use axum::extract::{ConnectInfo, FromRequestParts, State};
@@ -27,6 +27,7 @@ pub const SIGNED_OUT: ApiError = ApiError::Unauthorized("Sign in to continue");
 
 /// Failed attempts allowed for one user name from one address in the window.
 const MAX_FAILURES: i64 = 10;
+const IPV6_NETWORK: u128 = u128::MAX << 64;
 const FAILURE_WINDOW_SECONDS: i32 = 15 * 60;
 
 /// A token of one kind is refused where the other kind is expected.
@@ -205,13 +206,21 @@ pub async fn sign_in(
     Ok((set_cookie(&token, CONSOLE_SECONDS), session_body(&user, &powers, &token)))
 }
 
+/// The address that attempts are counted under. One IPv6 host usually has a whole /64.
+pub fn network(address: SocketAddr) -> IpAddr {
+    match address.ip().to_canonical() {
+        IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() & IPV6_NETWORK)),
+        ip => ip,
+    }
+}
+
 /// Returns the enabled user with this password, within the attempt limit.
 pub async fn check_password(pool: &PgPool, address: SocketAddr, username: &str, password: String) -> Result<User, ApiError> {
     // Such a name cannot exist, and PostgreSQL cannot even store some of them.
     let Ok(username) = accounts::valid_username(username) else {
         return Err(refused());
     };
-    let key = secrets::digest(&format!("{}\n{username}", address.ip().to_canonical()));
+    let key = secrets::digest(&format!("{}\n{username}", network(address)));
     count_attempt(pool, &key).await?;
 
     let user: Option<User> = sqlx::query_as("SELECT * FROM users WHERE username = $1")
