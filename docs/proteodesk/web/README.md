@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Audience | Web administrators |
-| Status | First version: setup, sign-in, accounts, groups, devices, control roles, strategies, device IDs, connections, logs, update policies, address books and API tokens. There is no release yet |
+| Status | First version: setup, sign-in, second factor, accounts, groups, devices, control roles, strategies, device IDs, connections, logs, update policies, address books and API tokens. There is no release yet |
 | Tested | Chromium and WebKit on macOS arm64, with the console from the [server guide](../server/README.md#run-the-console-for-a-test) |
 | Not tested | Firefox, Microsoft Edge, mobile browsers |
 | Last verified | 2026-12-24 |
@@ -22,9 +22,36 @@ Expected result: the **Accounts** page opens and shows your account. The code wo
 
 ## Sign in and out
 
-Open the console address, enter your user name and password and select **Sign in**. Only administrators and group administrators can use the console. To leave, select **Sign out**.
+Open the console address, enter your user name and password and select **Sign in**. If your account has a second factor, the console then asks for a code. Administrators see the pages for their work. Everyone else sees only **My account**. To leave, select **Sign out**.
 
 After 10 failed attempts for one user name from one address, wait up to 15 minutes.
+
+## Protect your account with a second factor
+
+You need an authenticator app that supports time-based codes (TOTP) with six digits. The server operator must have [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets).
+
+1. Open **My account** and select **Set up**.
+2. Enter your password and select **Continue**.
+3. Scan the picture with the app, or type the **Key** into it.
+4. Enter the **Code** that the app shows and select **Turn on**.
+5. Keep the ten recovery codes in a safe place. They are not shown again.
+
+Expected result: **The second factor is on**. Your other sessions have ended. From now on the console and the RustDesk client ask for a code after the password. Each code works once.
+
+Without the app, enter a recovery code in the console. Recovery codes do not work in the client. **New recovery codes** replaces all old ones, and **Remove** turns the second factor off. Both need your password.
+
+**Sessions** on the same page lists where you are signed in. **End** closes one of these sessions.
+
+## Require a second factor
+
+Global administrators only.
+
+1. Set up your own second factor first.
+2. Open **Accounts** and choose under **Accounts that need a second factor**: **Nobody**, **Administrators** or **Everyone**.
+
+The change works at once. Sessions that were opened without a second factor end for the accounts that need one. These people sign in to the console and set it up under **My account**. Until then the client refuses their sign-in.
+
+If someone lost the app and the recovery codes, select **Reset second factor** next to the account. All its sessions end, and the password alone is enough again. Make sure first that the request really comes from that person.
 
 ## Add an account
 

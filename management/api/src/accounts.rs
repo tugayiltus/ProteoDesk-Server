@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::audit::{self, Event, REDACTED};
 use crate::groups::{self, Right, member_rights};
 use crate::http::{ApiError, Input, Page};
+use crate::second_factor;
 use crate::secrets;
 use crate::sessions::Staff;
 
@@ -35,6 +36,9 @@ pub struct User {
     pub is_admin: bool,
     pub disabled_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
+    /// When the second factor was set up. Without one the password is enough.
+    pub totp_since: Option<OffsetDateTime>,
+    pub totp_step: i64,
 }
 
 /// The public form of an account. Never includes the password hash.
@@ -46,6 +50,7 @@ pub fn view(user: &User) -> Value {
         "is_admin": user.is_admin,
         "disabled": user.disabled_at.is_some(),
         "invited": user.password_hash.is_none(),
+        "second_factor": user.totp_since.is_some(),
         "created_at": user.created_at.format(&Rfc3339).ok(),
     })
 }
@@ -437,7 +442,8 @@ pub async fn accept_invite(State(pool): State<PgPool>, Input(input): Input<Invit
     .await?
     .ok_or(INVALID_CODE)?;
     if recovery {
-        revoke_sessions(&mut transaction, user.id).await?;
+        second_factor::clear(&mut transaction, user.id).await?;
+        revoke_sessions(&mut transaction, user.id, None).await?;
     }
     let event = Event {
         actor: Some((user.id, &user.username)),
@@ -499,7 +505,7 @@ pub async fn update(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uui
         if !admin_left {
             return Err(ApiError::Conflict("The last active administrator cannot be disabled"));
         }
-        revoke_sessions(&mut transaction, id).await?;
+        revoke_sessions(&mut transaction, id, None).await?;
     }
     if !changes.is_empty() {
         let event = Event {
@@ -519,7 +525,7 @@ pub async fn update(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uui
 pub async fn end_sessions(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     let user = lock_managed(&mut transaction, &staff, id).await?;
-    let ended = revoke_sessions(&mut transaction, id).await?;
+    let ended = revoke_sessions(&mut transaction, id, None).await?;
     let event = Event {
         actor: staff.actor(),
         action: "user.sign_out",
@@ -532,9 +538,15 @@ pub async fn end_sessions(staff: Staff, State(pool): State<PgPool>, Path(id): Pa
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn revoke_sessions(connection: &mut PgConnection, user: Uuid) -> sqlx::Result<u64> {
-    let result = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+/// Ends the sessions of an account, and sign-ins that still wait for a code. The session with the hash `keep` stays.
+pub async fn revoke_sessions(connection: &mut PgConnection, user: Uuid, keep: Option<&[u8]>) -> sqlx::Result<u64> {
+    sqlx::query("DELETE FROM sign_in_steps WHERE user_id = $1")
         .bind(user)
+        .execute(&mut *connection)
+        .await?;
+    let result = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL AND token_hash IS DISTINCT FROM $2")
+        .bind(user)
+        .bind(keep)
         .execute(connection)
         .await?;
     Ok(result.rows_affected())

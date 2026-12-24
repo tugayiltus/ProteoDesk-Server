@@ -173,11 +173,7 @@ async fn repeated_failures_are_slowed_down_per_account_and_address(pool: PgPool)
         assert_eq!(console.sign_in("root", "wrong password").await.status, StatusCode::UNAUTHORIZED);
     }
     assert_eq!(console.sign_in("root", PASSWORD).await.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        console.sign_in("bob", PASSWORD).await.status,
-        StatusCode::FORBIDDEN,
-        "other accounts still work"
-    );
+    assert_eq!(console.sign_in("bob", PASSWORD).await.status, StatusCode::OK, "other accounts still work");
     sqlx::query("UPDATE login_failures SET at = now() - interval '16 minutes'")
         .execute(&pool)
         .await
@@ -188,12 +184,11 @@ async fn repeated_failures_are_slowed_down_per_account_and_address(pool: PgPool)
 // Accounts
 
 #[sqlx::test]
-async fn only_admins_use_the_console(pool: PgPool) {
+async fn only_admins_use_the_administration(pool: PgPool) {
     let root = admin(&pool).await;
     add_user(&root, "bob").await;
-    let reply = root.sign_in("bob", PASSWORD).await;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    assert!(reply.cookie.is_none());
+    let bob = root.signed_in("bob", PASSWORD).await;
+    assert_eq!(bob.get("/users").await.status, StatusCode::FORBIDDEN);
     // An administrator who loses the role loses access at once.
     sqlx::query("UPDATE users SET is_admin = false").execute(&pool).await.unwrap();
     assert_eq!(root.get("/users").await.status, StatusCode::FORBIDDEN);

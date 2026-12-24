@@ -300,9 +300,9 @@ async fn groups_are_created_renamed_and_deleted(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn an_account_without_rights_cannot_open_the_console(pool: PgPool) {
+async fn an_account_without_rights_cannot_open_the_administration(pool: PgPool) {
     let w = world(&pool).await;
-    assert_eq!(w.root.sign_in("ada", PASSWORD).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(w.root.sign_in("ada", PASSWORD).await.body["administrator"], false);
     let ada = w.ada_with(&["view_members"]).await;
     assert_eq!(ada.get("/session").await.body["rights"], json!(["view_members"]));
     // Removing the last right counts at once, without a new sign-in.

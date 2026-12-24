@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const ALONE = ["setup.spec.ts", "sign-in-rules.spec.ts"];
+
 // tools/check-web.sh starts the service and the web server, and sets CONSOLE_URL and SETUP_CODE.
 export default defineConfig({
   testDir: "tests",
@@ -14,7 +16,14 @@ export default defineConfig({
   },
   projects: [
     { name: "setup", testMatch: "setup.spec.ts", use: devices["Desktop Chrome"] },
-    { name: "chromium", testIgnore: "setup.spec.ts", dependencies: ["setup"], use: devices["Desktop Chrome"] },
-    { name: "webkit", testIgnore: "setup.spec.ts", dependencies: ["setup"], use: devices["Desktop Safari"] },
+    { name: "chromium", testIgnore: ALONE, dependencies: ["setup"], use: devices["Desktop Chrome"] },
+    { name: "webkit", testIgnore: ALONE, dependencies: ["setup"], use: devices["Desktop Safari"] },
+    // Changes the rules for every account, so nothing else may run at the same time.
+    {
+      name: "sign-in-rules",
+      testMatch: "sign-in-rules.spec.ts",
+      dependencies: ["chromium", "webkit"],
+      use: devices["Desktop Chrome"],
+    },
   ],
 });

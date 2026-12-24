@@ -251,7 +251,7 @@ async fn refusals_are_limited(pool: PgPool) {
     // Signing in has its own limit, even for an account with the same name.
     add_user(&lab.root, DEVICE).await;
     let sign_in = lab.root.sign_in(DEVICE, PASSWORD).await;
-    assert_eq!(sign_in.status, StatusCode::FORBIDDEN, "no administrator, but not limited: {}", sign_in.body);
+    assert_eq!(sign_in.status, StatusCode::OK, "{}", sign_in.body);
 }
 
 #[sqlx::test]

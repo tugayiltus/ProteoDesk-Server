@@ -16,6 +16,8 @@ const KEY_ID_CHARS: usize = 16;
 #[derive(Clone, Copy)]
 pub enum Kind {
     Totp,
+    /// A key that no code has confirmed yet.
+    NewTotp,
     Smtp,
 }
 
@@ -23,6 +25,7 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Totp => "totp",
+            Self::NewTotp => "totp-new",
             Self::Smtp => "smtp",
         }
     }
@@ -68,6 +71,16 @@ fn seal(key: &Key, kind: &str, owner: Uuid, secret: &[u8]) -> anyhow::Result<Vec
         .seal_in_place_append_tag(place(kind, owner, &key.id), &mut data)
         .map_err(|_| anyhow!("sealing failed"))?;
     Ok([nonce.as_ref().as_slice(), &data].concat())
+}
+
+/// Needs no key.
+pub async fn remove(connection: &mut PgConnection, kind: Kind, owner: Uuid) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM sealed_secrets WHERE kind = $1 AND owner = $2")
+        .bind(kind.name())
+        .bind(owner)
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 impl Keyring {

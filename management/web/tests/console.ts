@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type APIRequestContext, type Page } from "@playwright/test";
 
@@ -56,4 +58,40 @@ export async function goTo(page: Page, name: string) {
   const link = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name, exact: true });
   await link.click();
   await expect(link).toHaveAttribute("aria-current", "page");
+}
+
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const STEP_SECONDS = 30;
+
+/** The code of an authenticator app (RFC 6238), now or some steps later. A code works only once. */
+export function appCode(key: string, later = 0) {
+  const bits = [...key].map((letter) => BASE32.indexOf(letter).toString(2).padStart(5, "0")).join("");
+  const bytes = (bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2));
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000 / STEP_SECONDS) + later));
+  const tag = createHmac("sha1", Buffer.from(bytes)).update(step).digest();
+  const offset = (tag.at(-1) ?? 0) & 15;
+  return String((tag.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+/** Sets up a second factor on the page My account. Returns the key of the app and the recovery codes. */
+export async function setUpFactor(page: Page, password: string) {
+  await page.getByRole("button", { name: "Set up" }).click();
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("img", { name: "QR code for the authenticator app" })).toBeVisible();
+  const key = await page.getByLabel("Key").inputValue();
+  await page.getByLabel("Code").fill(appCode(key));
+  await page.getByRole("button", { name: "Turn on" }).click();
+  const list = page.getByRole("dialog", { name: "Recovery codes" }).getByRole("listitem");
+  await expect(list).toHaveCount(10);
+  const codes = await list.allTextContents();
+  await page.keyboard.press("Escape");
+  return { key, codes };
+}
+
+export async function enterCode(page: Page, code: string) {
+  await expect(page.getByLabel("Code")).toBeFocused();
+  await page.getByLabel("Code").fill(code);
+  await page.getByRole("button", { name: "Continue" }).click();
 }

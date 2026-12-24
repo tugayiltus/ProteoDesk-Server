@@ -110,13 +110,13 @@ Use this when no administrator can sign in any more, for example after a lost pa
 1. Run `./target/release/proteodesk-management recover-admin admin`. Replace `admin` with the user name of a global administrator. It prints one code. Nothing has changed yet.
 2. Open `/invite` in the console within one hour. Enter the code and a new password.
 
-Expected result: **Your password is set**. All earlier sessions of this account have ended, and a disabled account is enabled again. The code works once, and a new code replaces the old one. The audit log shows both steps. API tokens of the account keep working. Revoke them in the console if someone else may know them.
+Expected result: **Your password is set**. All earlier sessions of this account have ended, its second factor is removed, and a disabled account is enabled again. The code works once, and a new code replaces the old one. The audit log shows both steps. API tokens of the account keep working. Revoke them in the console if someone else may know them.
 
 Anyone who can run this command can become an administrator. Limit who has a shell on the server and the database password.
 
 ## Create and change the key for secrets
 
-Secrets that the API must read again are sealed in the database with a key from a file. Nothing uses this key yet. Without the file the API works as before.
+Secrets that the API must read again are sealed in the database with a key from a file. The second factor of accounts needs this key. Without the file nobody can set up a second factor.
 
 Create the key. Only the account of the API may read the file:
 

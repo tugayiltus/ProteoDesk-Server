@@ -19,14 +19,17 @@ mod http;
 mod logs;
 mod notes;
 pub mod retention;
+mod second_factor;
 mod secrets;
 mod sessions;
 mod shared_books;
 mod strategies;
+pub mod totp;
 mod updates;
 pub mod vault;
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -49,10 +52,19 @@ pub fn router(pool: PgPool) -> Router {
         .route("/setup", get(accounts::setup_status).post(accounts::set_up))
         .route("/invites/accept", post(accounts::accept_invite))
         .route("/session", get(sessions::current).post(sessions::sign_in).delete(sessions::sign_out))
+        .route("/session/code", post(sessions::finish_sign_in))
+        .route("/me", get(second_factor::show))
+        .route("/me/second-factor", post(second_factor::start).delete(second_factor::remove))
+        .route("/me/second-factor/confirm", post(second_factor::confirm))
+        .route("/me/recovery-codes", post(second_factor::replace_recovery_codes))
+        .route("/me/sessions", get(second_factor::own_sessions))
+        .route("/me/sessions/{id}", delete(second_factor::end_own_session))
+        .route("/sign-in-settings", get(second_factor::settings).put(second_factor::set_settings))
         .route("/users", get(accounts::list).post(accounts::create))
         .route("/users/{id}", patch(accounts::update))
         .route("/users/{id}/invite", post(accounts::invite_again))
         .route("/users/{id}/sessions", delete(accounts::end_sessions))
+        .route("/users/{id}/second-factor", delete(second_factor::reset))
         .route("/user-groups", get(groups::user_groups).post(groups::create_user_group))
         .route("/user-groups/{id}", patch(groups::update_user_group).delete(groups::delete_user_group))
         .route("/user-groups/{id}/members", get(groups::members))
@@ -150,6 +162,11 @@ pub fn router(pool: PgPool) -> Router {
 /// Sets the most entries that one address book may have.
 pub fn limit_books(router: Router, entries: u32) -> Router {
     router.layer(Extension(address_books::EntryLimit(entries)))
+}
+
+/// Lets the service keep secrets that it must read again (ADR-0016).
+pub fn keep_secrets(router: Router, keyring: vault::Keyring) -> Router {
+    router.layer(Extension(Arc::new(keyring)))
 }
 
 /// Answers hbbs, which proves itself with this secret. Without it `/internal` does not exist.

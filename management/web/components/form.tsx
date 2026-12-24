@@ -82,6 +82,7 @@ export function Check({ label, checked, disabled, onChange }: CheckProps) {
 type TextFormProps = {
   label: string;
   action: string;
+  type?: "password";
   initial?: string;
   send: (text: string) => Promise<unknown>;
   /** Runs after the form is ready for the next text, so that a slow reload never clears what is typed meanwhile. */
@@ -89,8 +90,9 @@ type TextFormProps = {
 };
 
 /** One text and a button, such as a name to add or change. */
-export function TextForm({ label, action, initial = "", send, onSent }: TextFormProps) {
-  const schema = z.object({ text: required(label.toLowerCase()) });
+export function TextForm({ label, action, type, initial = "", send, onSent }: TextFormProps) {
+  // Spaces around a password belong to it.
+  const schema = z.object({ text: type ? z.string().min(1, "Enter the password") : required(label.toLowerCase()) });
   const { register, handleSubmit, formState, reset } = useForm({
     resolver: zodResolver(schema),
     defaultValues: { text: initial },
@@ -106,7 +108,8 @@ export function TextForm({ label, action, initial = "", send, onSent }: TextForm
     <form noValidate className="grid gap-2" onSubmit={handleSubmit((values) => mutate(values))}>
       <Field
         label={label}
-        autoComplete="off"
+        type={type}
+        autoComplete={type ? "current-password" : "off"}
         readOnly={isPending}
         {...register("text")}
         error={formState.errors.text}
@@ -124,7 +127,14 @@ type AccessFormProps = {
   title: string;
   description: string;
   schema: z.ZodType<Values, Values>;
-  fields: { name: string; label: string; hint?: string; type?: "password"; autoComplete: string }[];
+  fields: {
+    name: string;
+    label: string;
+    hint?: string;
+    type?: "password";
+    autoComplete: string;
+    autoFocus?: boolean;
+  }[];
   action: string;
   send: (values: Values) => Promise<unknown>;
   children?: ReactNode;

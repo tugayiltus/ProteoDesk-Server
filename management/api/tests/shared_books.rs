@@ -268,7 +268,7 @@ async fn full_control_opens_the_console_for_that_book_only(pool: PgPool) {
     let shares = format!("/address-books/{secret}/shares");
     let weaker = json!({ "username": "ada", "rule": "write" });
     assert_eq!(w.root.call(Method::PUT, &shares, weaker).await.status, StatusCode::NO_CONTENT);
-    assert_eq!(w.root.sign_in("ada", PASSWORD).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(w.root.sign_in("ada", PASSWORD).await.body["administrator"], false);
     w.share(json!({ "username": "ada" }), "full").await;
     let session = w.root.sign_in("ada", PASSWORD).await;
     assert_eq!((&session.body["rights"], &session.body["address_books"]), (&json!([]), &json!(true)));
@@ -385,8 +385,8 @@ async fn personal_books_stay_out_of_the_console(pool: PgPool) {
     );
     assert_eq!(w.root.call(Method::DELETE, &path, Value::Null).await.status, StatusCode::NOT_FOUND);
     assert_eq!(
-        w.root.sign_in("ada", PASSWORD).await.status,
-        StatusCode::FORBIDDEN,
+        w.root.sign_in("ada", PASSWORD).await.body["administrator"],
+        false,
         "a personal book gives no console access"
     );
     assert_eq!(ada.books().await, [], "it is not listed as shared");

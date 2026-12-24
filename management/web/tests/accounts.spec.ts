@@ -65,7 +65,7 @@ test("an administrator invites, disables and enables an account", async ({ page,
   await other.getByRole("button", { name: "Set password" }).click();
   await expect(other.getByRole("heading", { name: "Your password is set" })).toBeVisible();
   await signIn(other, { username, password: PASSWORD });
-  await expect(other.getByRole("main").getByRole("alert")).toHaveText("This account is not an administrator");
+  await expect(other.getByRole("heading", { name: "My account" })).toBeVisible();
   await other.close();
 
   await page.reload();

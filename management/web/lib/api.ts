@@ -10,7 +10,26 @@ const USER = z.object({
   is_admin: z.boolean(),
   disabled: z.boolean(),
   invited: z.boolean(),
+  second_factor: z.boolean(),
 });
+const ACCOUNT = USER.extend({
+  recovery_codes: z.number(),
+  /** Whether the sign-in rules ask this account for a second factor. */
+  required: z.boolean(),
+  /** Whether the service has the key that it needs to store a second factor. */
+  available: z.boolean(),
+});
+const RECOVERY_CODES = z.object({ recovery_codes: z.array(z.string()) });
+const OWN_SESSION = z.object({
+  id: z.string(),
+  kind: z.enum(["console", "client"]),
+  created_at: z.string(),
+  expires_at: z.string(),
+  current: z.boolean(),
+});
+/** Which accounts need a second factor, in the words of the API and of the console. */
+export const NEEDED = { nobody: "Nobody", administrators: "Administrators", everyone: "Everyone" } as const;
+const SIGN_IN_SETTINGS = z.object({ second_factor: z.enum(["nobody", "administrators", "everyone"]) });
 /** What a group administrator may do in a user group, in the words of the API and of the console. */
 export const RIGHTS = {
   view_members: "See members",
@@ -25,6 +44,7 @@ const SESSION = z.object({
   address_books: z.boolean(),
   csrf_token: z.string(),
 });
+const FURTHER_STEP = z.object({ step: z.literal("code"), reference: z.string() });
 const NAMED = z.object({ id: z.string(), name: z.string() });
 const USER_GROUP = NAMED.extend({ members_visible: z.boolean(), members: z.number(), manageable: z.boolean() });
 const RIGHTS_HOLDER = z.object({ user_id: z.string(), username: z.string(), rights: z.array(RIGHT) });
@@ -229,6 +249,8 @@ const INVITE = z.object({ invite_code: z.string() });
 const ERROR = z.object({ error: z.string() });
 
 export type User = z.infer<typeof USER>;
+export type Account = z.infer<typeof ACCOUNT>;
+export type Needed = z.infer<typeof SIGN_IN_SETTINGS>["second_factor"];
 export type Right = z.infer<typeof RIGHT>;
 export type Session = User & { rights: Right[]; address_books: boolean };
 export type UserGroup = z.infer<typeof USER_GROUP>;
@@ -341,8 +363,31 @@ export const api = {
   setUp: (input: { code: string; username: string; password: string }) => call("POST", "/setup", input),
   acceptInvite: (input: { code: string; password: string }) => call("POST", "/invites/accept", input),
   session: async () => openSession(await call("GET", "/session")),
-  signIn: async (input: { username: string; password: string }) => openSession(await call("POST", "/session", input)),
+  /** Opens a session, or returns the reference for the code that is still missing. */
+  signIn: async (input: { username: string; password: string }) => {
+    const reply = await call("POST", "/session", input);
+    const further = FURTHER_STEP.safeParse(reply);
+    if (further.success) {
+      return further.data.reference;
+    }
+    openSession(reply);
+  },
+  finishSignIn: async (input: { reference: string; code: string }) =>
+    openSession(await call("POST", "/session/code", input)),
   signOut: () => call("DELETE", "/session"),
+  account: async () => ACCOUNT.parse(await call("GET", "/me")),
+  startSecondFactor: async (password: string) =>
+    z.object({ key: z.string(), uri: z.string() }).parse(await call("POST", "/me/second-factor", { password })),
+  confirmSecondFactor: async (code: string) =>
+    RECOVERY_CODES.parse(await call("POST", "/me/second-factor/confirm", { code })).recovery_codes,
+  replaceRecoveryCodes: async (password: string) =>
+    RECOVERY_CODES.parse(await call("POST", "/me/recovery-codes", { password })).recovery_codes,
+  removeSecondFactor: (password: string) => call("DELETE", "/me/second-factor", { password }),
+  ownSessions: async () => z.object({ items: z.array(OWN_SESSION) }).parse(await call("GET", "/me/sessions")).items,
+  endOwnSession: (id: string) => call("DELETE", `/me/sessions/${id}`),
+  signInSettings: async () => SIGN_IN_SETTINGS.parse(await call("GET", "/sign-in-settings")),
+  setSignInSettings: (second_factor: Needed) => call("PUT", "/sign-in-settings", { second_factor }),
+  resetSecondFactor: (id: string) => call("DELETE", `/users/${id}/second-factor`),
   users: (page: number) => readPage("/users", USER.extend({ manageable: z.boolean() }), page),
   invite: async (input: { username: string; display_name?: string; is_admin: boolean; user_group_id?: string }) =>
     INVITE.parse(await call("POST", "/users", input)).invite_code,

@@ -14,9 +14,13 @@ static HASHING: Semaphore = Semaphore::const_new(4);
 
 /// Returns a random 256-bit value as text. Only its `digest` may be stored.
 pub fn new_token() -> anyhow::Result<String> {
-    let mut bytes = [0u8; TOKEN_BYTES];
+    Ok(hex(&random::<TOKEN_BYTES>()?))
+}
+
+pub fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
+    let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).map_err(|error| anyhow!("no secure random data: {error}"))?;
-    Ok(hex(&bytes))
+    Ok(bytes)
 }
 
 pub fn digest(value: &str) -> Vec<u8> {

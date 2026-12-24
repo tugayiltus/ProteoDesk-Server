@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use crate::accounts::User;
 use crate::devices;
 use crate::http::{ApiError, Page};
+use crate::second_factor::Keys;
 use crate::sessions::{self, Kind};
 
 /// Compared for equality by the client. Change it to make clients send their details again.
@@ -34,7 +35,7 @@ impl FromRequestParts<PgPool> for Caller {
 
     async fn from_request_parts(parts: &mut Parts, pool: &PgPool) -> Result<Self, ApiError> {
         let token = bearer(&parts.headers).ok_or(sessions::SIGNED_OUT)?.to_owned();
-        let user = sessions::find_user(pool, &token, Kind::Client).await?;
+        let user = sessions::find_user(pool, &token).await?;
         Ok(Self { user, token })
     }
 }
@@ -71,8 +72,17 @@ struct DeviceInfo {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Login {
+    #[serde(rename = "type", default)]
+    step: String,
+    #[serde(default)]
     username: String,
+    #[serde(default)]
     password: String,
+    /// The reference of the further step and the code of the app.
+    #[serde(default)]
+    secret: String,
+    #[serde(default)]
+    tfa_code: String,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -80,6 +90,9 @@ struct Login {
     #[serde(default)]
     device_info: DeviceInfo,
 }
+
+/// How the client marks its second request, whatever the kind of the code is.
+const FURTHER_STEP: &str = "email_code";
 
 fn view(user: &User) -> Value {
     json!({ "name": user.username, "display_name": user.display_name, "status": 1, "is_admin": user.is_admin })
@@ -90,12 +103,23 @@ pub async fn login_options() -> Json<Value> {
 }
 
 /// The client sends JSON as text/plain, so the body is parsed whatever its type is.
-pub async fn login(State(pool): State<PgPool>, ConnectInfo(address): ConnectInfo<SocketAddr>, body: Bytes) -> Result<Json<Value>, ApiError> {
+pub async fn login(State(pool): State<PgPool>, ConnectInfo(address): ConnectInfo<SocketAddr>, keys: Keys, body: Bytes) -> Result<Json<Value>, ApiError> {
     let Ok(login) = serde_json::from_slice::<Login>(&body) else {
         return Err(sessions::refused());
     };
-    let user = sessions::check_password(&pool, address, &login.username, login.password).await?;
-    let mut transaction = pool.begin().await?;
+    let (mut transaction, user) = if login.step == FURTHER_STEP {
+        sessions::finish_step(&pool, &keys, Kind::Client, &login.secret, &login.tfa_code).await?
+    } else {
+        let user = sessions::check_password(&pool, address, &login.username, login.password).await?;
+        if user.totp_since.is_some() {
+            let reference = sessions::begin_step(&pool, &user, Kind::Client).await?;
+            return Ok(Json(
+                json!({ "type": "email_check", "tfa_type": "tfa_check", "secret": reference, "user": view(&user) }),
+            ));
+        }
+        sessions::refuse_without_factor(&pool, &user).await?;
+        (pool.begin().await?, user)
+    };
     let token = sessions::open(&mut transaction, &user, Kind::Client).await?;
     devices::add(&mut transaction, &user, &login.id, &login.uuid, &login.device_info.name, &login.device_info.os).await?;
     transaction.commit().await?;
