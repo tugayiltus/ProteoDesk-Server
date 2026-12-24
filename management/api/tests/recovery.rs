@@ -29,6 +29,27 @@ async fn a_recovery_code_replaces_the_password_once(pool: PgPool) {
     console.signed_in("root", NEW_PASSWORD).await;
 }
 
+/// The password was right when it was checked, but it was replaced before the session began.
+#[sqlx::test]
+async fn a_sign_in_with_the_old_password_does_not_outlast_the_recovery(pool: PgPool) {
+    admin(&pool).await;
+    let mut recovery = pool.begin().await.unwrap();
+    sqlx::query("UPDATE users SET password_hash = 'replaced'")
+        .execute(&mut *recovery)
+        .await
+        .unwrap();
+    let console = Console::new(&pool);
+    let release = async {
+        let waiting = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')";
+        while !sqlx::query_scalar::<_, bool>(waiting).fetch_one(&pool).await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        recovery.commit().await.unwrap();
+    };
+    let (reply, ()) = tokio::join!(console.sign_in("root", PASSWORD), release);
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
 #[sqlx::test]
 async fn a_recovery_code_enables_a_disabled_administrator(pool: PgPool) {
     admin(&pool).await;

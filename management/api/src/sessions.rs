@@ -244,15 +244,18 @@ pub async fn check_password(pool: &PgPool, address: SocketAddr, username: &str, 
 pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind) -> Result<String, ApiError> {
     let token = secrets::new_token()?;
     sqlx::query("DELETE FROM sessions WHERE expires_at <= now()").execute(&mut *connection).await?;
-    // The row lock orders this against a parallel disable, which ends all sessions.
+    // The row lock orders this against a parallel disable or recovery, which ends all sessions.
+    // The password may have been replaced since it was checked.
     let created = sqlx::query(
         "INSERT INTO sessions (token_hash, user_id, kind, expires_at) \
-         SELECT $1, id, $3, now() + make_interval(secs => $4) FROM users WHERE id = $2 AND disabled_at IS NULL FOR SHARE",
+         SELECT $1, id, $3, now() + make_interval(secs => $4) FROM users WHERE id = $2 AND disabled_at IS NULL \
+         AND password_hash IS NOT DISTINCT FROM $5 FOR SHARE",
     )
     .bind(secrets::digest(&token))
     .bind(user.id)
     .bind(kind.name())
     .bind(f64::from(kind.seconds()))
+    .bind(&user.password_hash)
     .execute(&mut *connection)
     .await?;
     if created.rows_affected() == 0 {
