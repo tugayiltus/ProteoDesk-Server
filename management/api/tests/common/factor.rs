@@ -13,9 +13,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::common::{Console, PASSWORD, Reply, admin};
-
-const CODES: &str = "/session/code";
+use crate::common::{Console, PASSWORD, admin};
 
 /// A browser of a service that has a key for secrets.
 pub fn console(pool: &PgPool) -> Console {
@@ -66,18 +64,6 @@ pub async fn set_up(pool: &PgPool, browser: &Console) -> (String, Vec<String>) {
     (key, codes.iter().map(|code| code.as_str().unwrap().to_owned()).collect())
 }
 
-/// Signs in with the password and returns the reference of the further step.
-pub async fn begin(browser: &Console, username: &str) -> String {
-    let reply = browser.sign_in(username, PASSWORD).await;
-    assert_eq!((reply.status, &reply.body["step"]), (StatusCode::OK, &json!("code")), "{}", reply.body);
-    assert!(reply.cookie.is_none(), "the password alone opens nothing");
-    reply.body["reference"].as_str().unwrap().to_owned()
-}
-
-pub async fn finish(browser: &Console, reference: &str, code: &str) -> Reply {
-    browser.post(CODES, json!({ "reference": reference, "code": code })).await
-}
-
 /// Sends a request of the stock client.
 pub async fn client(browser: &Console, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
     let mut request = Request::post(format!("/api/{path}"));
@@ -88,15 +74,6 @@ pub async fn client(browser: &Console, path: &str, token: Option<&str>, body: Va
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
-}
-
-pub fn first_step(username: &str) -> Value {
-    json!({ "username": username, "password": PASSWORD, "id": "123456789", "uuid": "dXVpZA==", "autoLogin": true, "type": "account" })
-}
-
-pub fn second_step(username: &str, secret: &Value, code: &str) -> Value {
-    json!({ "username": username, "id": "123456789", "uuid": "dXVpZA==", "autoLogin": true, "type": "email_code",
-            "verificationCode": code, "tfaCode": code, "secret": secret })
 }
 
 pub async fn require(browser: &Console, who: &str) -> StatusCode {

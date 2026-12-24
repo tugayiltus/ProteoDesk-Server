@@ -19,6 +19,8 @@ mod http;
 mod logs;
 mod mail;
 mod notes;
+mod openid;
+mod providers;
 pub mod retention;
 mod second_factor;
 mod secrets;
@@ -52,6 +54,14 @@ pub fn router(pool: PgPool) -> Router {
         .route("/health", get(health))
         .route("/setup", get(accounts::setup_status).post(accounts::set_up))
         .route("/invites/accept", post(accounts::accept_invite))
+        .route("/invites/look", post(accounts::look_at_invite))
+        .route("/providers", get(providers::list).post(providers::create))
+        .route("/providers/{id}", put(providers::update).delete(providers::remove))
+        .route("/oidc", get(openid::names))
+        .route("/oidc/start", post(openid::start))
+        .route("/oidc/callback", get(openid::come_back))
+        .route("/oidc/pending", get(openid::pending).delete(openid::cancel))
+        .route("/oidc/confirm", post(openid::confirm))
         .route("/session", get(sessions::current).post(sessions::sign_in).delete(sessions::sign_out))
         .route("/session/code", post(sessions::finish_sign_in))
         .route("/me", get(second_factor::show))
@@ -68,6 +78,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/users", get(accounts::list).post(accounts::create))
         .route("/users/{id}", patch(accounts::update))
         .route("/users/{id}/invite", post(accounts::invite_again))
+        .route("/users/{id}/provider", post(accounts::invite_to_provider))
         .route("/users/{id}/sessions", delete(accounts::end_sessions))
         .route("/users/{id}/second-factor", delete(second_factor::reset))
         .route("/user-groups", get(groups::user_groups).post(groups::create_user_group))
@@ -128,6 +139,8 @@ pub fn router(pool: PgPool) -> Router {
     let client = Router::new()
         .route("/login-options", get(client::login_options))
         .route("/login", post(client::login))
+        .route("/oidc/auth", post(openid::ask))
+        .route("/oidc/auth-query", get(openid::poll))
         .route("/currentUser", post(client::current_user))
         .route("/logout", post(client::logout))
         .route("/users", get(client::users))
@@ -186,6 +199,11 @@ pub fn accept_service(router: Router, secret: &str) -> anyhow::Result<Router> {
 /// Trusts this certificate for the mail server, besides those that the operating system trusts.
 pub fn trust_mail_server(router: Router, pem: &str) -> anyhow::Result<Router> {
     Ok(router.layer(Extension(mail::Authority::from_pem(pem)?)))
+}
+
+/// Trusts only these certificates for identity providers, instead of those that the operating system trusts.
+pub fn trust_providers(router: Router, pem: &str) -> anyhow::Result<Router> {
+    Ok(router.layer(Extension(providers::Authority::from_pem(pem)?)))
 }
 
 /// Lets devices prove their key to the service at this address (ADR-0010). It must be the text that

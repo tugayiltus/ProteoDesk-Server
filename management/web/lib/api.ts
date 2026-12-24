@@ -11,6 +11,8 @@ const USER = z.object({
   disabled: z.boolean(),
   invited: z.boolean(),
   second_factor: z.boolean(),
+  /** Whether it signs in at a provider and has no password. */
+  external: z.boolean(),
 });
 const ACCOUNT = USER.extend({
   recovery_codes: z.number(),
@@ -33,6 +35,33 @@ const MAIL_SETTINGS = z.object({
   security: z.enum(["tls", "starttls"]),
   username: z.string().nullable(),
   sender: z.string(),
+});
+const PROVIDER_SETTINGS = z.object({
+  name: z.string(),
+  issuer: z.string(),
+  client_id: z.string(),
+  /** Accounts appear at the first sign-in, not only by invitation. */
+  sign_up: z.boolean(),
+  checks_factor: z.boolean(),
+  groups: z.array(z.object({ name: z.string(), user_group_id: z.string() })),
+});
+const PROVIDER = PROVIDER_SETTINGS.extend({ id: z.string(), accounts: z.number() });
+const PROVIDERS = z.object({
+  /** The address that the provider has to know. It is missing without a public address. */
+  callback: z.string().nullable(),
+  /** Whether the service has the key that it needs to store a secret. */
+  ready: z.boolean(),
+  items: z.array(PROVIDER),
+});
+/** A sign-in that came back from a provider and waits for the person. */
+const PENDING_SIGN_IN = z.object({
+  provider: z.string(),
+  username: z.string(),
+  /** The device with the app that waits, or nothing when this browser signs in to the console. */
+  device: z.object({ id: z.string(), name: z.string(), address: z.string() }).nullable(),
+  /** Whether the account gives up its password for the provider. */
+  binds: z.boolean(),
+  by: z.enum(["app", "email"]).nullable(),
 });
 const RECOVERY_CODES = z.object({ recovery_codes: z.array(z.string()) });
 const OWN_SESSION = z.object({
@@ -264,6 +293,8 @@ const INVITE = z.object({ invite_code: z.string() });
 const ERROR = z.object({ error: z.string() });
 
 export type User = z.infer<typeof USER>;
+export type Provider = z.infer<typeof PROVIDER>;
+export type PendingSignIn = z.infer<typeof PENDING_SIGN_IN>;
 export type Account = z.infer<typeof ACCOUNT>;
 export type Needed = z.infer<typeof SIGN_IN_SETTINGS>["second_factor"];
 export type FurtherStep = z.infer<typeof FURTHER_STEP>;
@@ -391,6 +422,18 @@ export const api = {
   },
   finishSignIn: async (input: { reference: string; code: string }) =>
     openSession(await call("POST", "/session/code", input)),
+  /** The names of the providers for the sign-in page. */
+  providerNames: async () => z.array(z.string()).parse(await call("GET", "/oidc")),
+  /** Leaves this page for the provider. */
+  startWithProvider: async (input: { provider: string } | { invite: string }) =>
+    window.location.assign(z.object({ url: z.url() }).parse(await call("POST", "/oidc/start", input)).url),
+  pendingSignIn: async () => PENDING_SIGN_IN.parse(await call("GET", "/oidc/pending")),
+  openWithProvider: async (code?: string) => openSession(await call("POST", "/oidc/confirm", { code })),
+  confirmDevice: (code?: string) => call("POST", "/oidc/confirm", { code }),
+  cancelProvider: () => call("DELETE", "/oidc/pending"),
+  /** The provider that the invited person has to use, or nothing for a password. */
+  lookAtInvite: async (code: string) =>
+    z.object({ provider: z.string().nullable() }).parse(await call("POST", "/invites/look", { code })).provider,
   signOut: () => call("DELETE", "/session"),
   account: async () => ACCOUNT.parse(await call("GET", "/me")),
   startSecondFactor: async (password: string) =>
@@ -413,6 +456,12 @@ export const api = {
   saveMailSettings: (input: Omit<MailSettings, "username"> & { username?: string; password?: string }) =>
     call("PUT", "/mail", input),
   testMail: (to: string) => call("POST", "/mail/test", { to }),
+  providers: async () => PROVIDERS.parse(await call("GET", "/providers")),
+  saveProvider: (id: string | undefined, input: z.infer<typeof PROVIDER_SETTINGS> & { secret?: string }) =>
+    id === undefined ? call("POST", "/providers", input) : call("PUT", `/providers/${id}`, input),
+  deleteProvider: (id: string) => call("DELETE", `/providers/${id}`),
+  inviteToProvider: async (id: string, provider_id: string) =>
+    INVITE.parse(await call("POST", `/users/${id}/provider`, { provider_id })).invite_code,
   resetSecondFactor: (id: string) => call("DELETE", `/users/${id}/second-factor`),
   users: (page: number) => readPage("/users", USER.extend({ manageable: z.boolean() }), page),
   invite: async (input: { username: string; display_name?: string; is_admin: boolean; user_group_id?: string }) =>

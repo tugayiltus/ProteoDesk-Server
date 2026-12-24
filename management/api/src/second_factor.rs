@@ -140,16 +140,23 @@ pub struct Password {
 
 /// Asks for the password again and then locks the account.
 async fn confirmed(pool: &PgPool, member: &Member, input: Password) -> Result<(Transaction<'static, Postgres>, User), ApiError> {
-    let key = secrets::digest(&format!("password\n{}", member.user.id));
-    sessions::count_attempt(pool, &key).await?;
-    if !secrets::verify_password(input.password, member.user.password_hash.clone()).await? {
-        return Err(WRONG_PASSWORD);
+    if member.user.provider_id.is_some() {
+        // There is no password to ask for, so the sign-in at the provider must be recent.
+        if !sessions::is_recent(pool, &member.token).await? {
+            return Err(ApiError::Forbidden("Sign out and in again first. You can then change this for ten minutes."));
+        }
+    } else {
+        let key = secrets::digest(&format!("password\n{}", member.user.id));
+        sessions::count_attempt(pool, &key).await?;
+        if !secrets::verify_password(input.password, member.user.password_hash.clone()).await? {
+            return Err(WRONG_PASSWORD);
+        }
+        sessions::forget_attempts(pool, &key).await?;
     }
-    sessions::forget_attempts(pool, &key).await?;
     let mut transaction = pool.begin().await?;
     let user = accounts::lock_user(&mut transaction, member.user.id).await?;
     // The account may have been recovered or disabled since the password was checked.
-    if user.password_hash != member.user.password_hash || user.disabled_at.is_some() {
+    if user.password_hash != member.user.password_hash || user.provider_id != member.user.provider_id || user.disabled_at.is_some() {
         return Err(sessions::SIGNED_OUT);
     }
     Ok((transaction, user))

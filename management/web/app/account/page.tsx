@@ -39,6 +39,24 @@ function MyAccount() {
   );
 }
 
+type OwnerFormProps = { external: boolean; send: (password: string) => Promise<unknown>; onSent: () => unknown };
+
+/** Asks for the password before a change. An account of a provider has none, so its sign-in has to be recent. */
+function OwnerForm({ external, send, onSent }: OwnerFormProps) {
+  const { mutate, isPending, error } = useMutation({ mutationFn: () => send(""), onSuccess: onSent });
+  if (!external) {
+    return <TextForm label="Password" type="password" action="Continue" send={send} onSent={onSent} />;
+  }
+  return (
+    <>
+      <ErrorMessage error={error} />
+      <Button variant="outline" className="justify-self-start" disabled={isPending} onClick={() => mutate()}>
+        Continue
+      </Button>
+    </>
+  );
+}
+
 type Wanted = "start" | "codes" | "remove";
 const LABELS: Record<Wanted, string> = { start: "Set up", codes: "New recovery codes", remove: "Remove" };
 
@@ -82,10 +100,8 @@ function SecondFactor({ account }: { account: Account }) {
       {wanted && (
         <div role="group" aria-label={LABELS[wanted]} className="grid max-w-md gap-3 rounded-md border p-4">
           <p className="text-sm text-muted-foreground">This ends the other sessions of this account.</p>
-          <TextForm
-            label="Password"
-            type="password"
-            action="Continue"
+          <OwnerForm
+            external={account.external}
             send={send[wanted]}
             onSent={() => {
               setWanted(undefined);
@@ -126,19 +142,20 @@ function SecondFactor({ account }: { account: Account }) {
   );
 }
 
-function state({ app, email, recovery_codes }: Account) {
+function state({ app, email, recovery_codes, external }: Account) {
   if (app) {
     return `The second factor is on. ${recovery_codes} recovery codes are left.`;
   }
   return email
     ? `The second factor is on. Codes go to ${email}.`
-    : "The second factor is off. Only the password protects this account.";
+    : `The second factor is off. Only the ${external ? "provider" : "password"} protects this account.`;
 }
 
 const ADDRESS_SCHEMA = z.object({
   address: required("email address"),
   password: z.string().min(1, "Enter the password"),
 });
+const EXTERNAL_ADDRESS_SCHEMA = ADDRESS_SCHEMA.extend({ password: z.string() });
 
 function EmailCode({ account }: { account: Account }) {
   const [wanted, setWanted] = useState<"address" | "remove">();
@@ -193,9 +210,9 @@ function EmailCode({ account }: { account: Account }) {
             </>
           )}
           {!sent && <p className="text-sm text-muted-foreground">This ends the other sessions of this account.</p>}
-          {!sent && wanted === "address" && <AddressForm onSent={setSent} />}
+          {!sent && wanted === "address" && <AddressForm external={account.external} onSent={setSent} />}
           {!sent && wanted === "remove" && (
-            <TextForm label="Password" type="password" action="Continue" send={api.removeEmail} onSent={done} />
+            <OwnerForm external={account.external} send={api.removeEmail} onSent={done} />
           )}
           <Button variant="ghost" className="justify-self-start" onClick={close}>
             Cancel
@@ -206,9 +223,11 @@ function EmailCode({ account }: { account: Account }) {
   );
 }
 
-function AddressForm({ onSent }: { onSent: (sent: { reference: string; address: string }) => void }) {
+type AddressFormProps = { external: boolean; onSent: (sent: { reference: string; address: string }) => void };
+
+function AddressForm({ external, onSent }: AddressFormProps) {
   const { register, handleSubmit, formState } = useForm({
-    resolver: zodResolver(ADDRESS_SCHEMA),
+    resolver: zodResolver(external ? EXTERNAL_ADDRESS_SCHEMA : ADDRESS_SCHEMA),
     defaultValues: { address: "", password: "" },
   });
   const { mutate, isPending, error } = useMutation({
@@ -227,13 +246,15 @@ function AddressForm({ onSent }: { onSent: (sent: { reference: string; address: 
         {...register("address")}
         error={formState.errors.address}
       />
-      <Field
-        label="Password"
-        type="password"
-        autoComplete="current-password"
-        {...register("password")}
-        error={formState.errors.password}
-      />
+      {!external && (
+        <Field
+          label="Password"
+          type="password"
+          autoComplete="current-password"
+          {...register("password")}
+          error={formState.errors.password}
+        />
+      )}
       <ErrorMessage error={error} />
       <Button type="submit" variant="outline" className="justify-self-start" disabled={isPending}>
         Send code

@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const ALONE = ["setup.spec.ts", "mail.spec.ts", "sign-in-rules.spec.ts"];
+const ALONE = ["setup.spec.ts", "mail.spec.ts", "openid.spec.ts", "sign-in-rules.spec.ts"];
 
 // tools/check-web.sh starts the service and the web server, and sets CONSOLE_URL and SETUP_CODE.
 export default defineConfig({
@@ -25,11 +25,18 @@ export default defineConfig({
       dependencies: ["chromium", "webkit"],
       use: devices["Desktop Chrome"],
     },
+    // Adds a provider to the sign-in page.
+    {
+      name: "openid",
+      testMatch: "openid.spec.ts",
+      dependencies: ["mail"],
+      use: devices["Desktop Chrome"],
+    },
     // Changes the rules for every account, so nothing else may run at the same time.
     {
       name: "sign-in-rules",
       testMatch: "sign-in-rules.spec.ts",
-      dependencies: ["mail"],
+      dependencies: ["openid"],
       use: devices["Desktop Chrome"],
     },
   ],

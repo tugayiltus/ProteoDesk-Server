@@ -22,9 +22,11 @@ use crate::secrets;
 /// The `__Host-` prefix makes browsers refuse the cookie without `Secure` and `Path=/`.
 const COOKIE: &str = "__Host-proteodesk_session";
 const CSRF_HEADER: &str = "x-csrf-token";
+/// Also for every session of an account of a provider, so an account that is blocked there loses its access here.
 const CONSOLE_SECONDS: i32 = 12 * 60 * 60;
 /// A native client keeps its sign-in across restarts.
 const CLIENT_SECONDS: i32 = 30 * 24 * 60 * 60;
+const RECENT_SECONDS: i32 = 10 * 60;
 pub const SIGNED_OUT: ApiError = ApiError::Unauthorized("Sign in to continue");
 
 /// How long and for how many codes the further step stays open.
@@ -43,7 +45,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Console => "console",
             Self::Client => "client",
@@ -128,7 +130,7 @@ impl FromRequestParts<PgPool> for Member {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, pool: &PgPool) -> Result<Self, ApiError> {
-        let token = cookie(&parts.headers).ok_or(SIGNED_OUT)?.to_owned();
+        let token = cookie(&parts.headers, COOKIE).ok_or(SIGNED_OUT)?.to_owned();
         let session = find(pool, &token, Kind::Console).await?;
         if !matches!(parts.method, Method::GET | Method::HEAD) {
             let sent = parts.headers.get(CSRF_HEADER).and_then(|value| value.to_str().ok()).unwrap_or_default();
@@ -223,13 +225,13 @@ impl FromRequestParts<PgPool> for Admin {
     }
 }
 
-fn cookie(headers: &HeaderMap) -> Option<&str> {
+pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
-        .find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+        .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
 fn set_cookie(token: &str, max_age: i32) -> AppendHeaders<[(header::HeaderName, String); 1]> {
@@ -254,14 +256,10 @@ pub async fn sign_in(
 ) -> Result<Response, ApiError> {
     let user = check_password(&pool, address, &credentials.username, credentials.password).await?;
     if let Some(factor) = user.factor() {
-        let reference = begin_step(&pool, &mailer, &user, factor, Kind::Console).await?;
-        let by = match factor {
-            Factor::App => "app",
-            Factor::Email => "email",
-        };
-        return Ok(Json(json!({ "step": "code", "by": by, "reference": reference })).into_response());
+        let reference = begin_step(&pool, &mailer, &user, factor, Kind::Console.name()).await?;
+        return Ok(Json(json!({ "step": "code", "by": factor.name(), "reference": reference })).into_response());
     }
-    open_console(pool.begin().await?, &user).await
+    open_console(pool.begin().await?, &user, false).await
 }
 
 #[derive(Deserialize)]
@@ -272,12 +270,13 @@ pub struct FurtherStep {
 }
 
 pub async fn finish_sign_in(State(pool): State<PgPool>, keys: Keys, Input(input): Input<FurtherStep>) -> Result<Response, ApiError> {
-    let (transaction, user) = finish_step(&pool, &keys, Kind::Console, &input.reference, &input.code).await?;
-    open_console(transaction, &user).await
+    let (transaction, user) = finish_step(&pool, &keys, Kind::Console.name(), &input.reference, &input.code).await?;
+    open_console(transaction, &user, false).await
 }
 
-async fn open_console(mut transaction: Transaction<'static, Postgres>, user: &User) -> Result<Response, ApiError> {
-    let token = open(&mut transaction, user, Kind::Console).await?;
+/// `checked_elsewhere` tells that the provider of the account already checked a second factor.
+pub async fn open_console(mut transaction: Transaction<'static, Postgres>, user: &User, checked_elsewhere: bool) -> Result<Response, ApiError> {
+    let token = open(&mut transaction, user, Kind::Console, checked_elsewhere).await?;
     let body = session_body(&mut transaction, user, &token).await?;
     transaction.commit().await?;
     Ok((set_cookie(&token, CONSOLE_SECONDS), body).into_response())
@@ -289,8 +288,8 @@ async fn open_console(mut transaction: Transaction<'static, Postgres>, user: &Us
 const UNCHANGED: &str = "id = $2 AND disabled_at IS NULL AND password_hash IS NOT DISTINCT FROM $5 AND (totp_since IS NOT NULL) = $6 \
                          AND email IS NOT DISTINCT FROM $7 FOR SHARE";
 
-/// Notes a correct password and returns the reference for the code that is still missing.
-pub async fn begin_step(pool: &PgPool, mailer: &Mailer, user: &User, factor: Factor, kind: Kind) -> Result<String, ApiError> {
+/// Notes a correct password, or the answer of a provider, and returns the reference for the code that is still missing.
+pub async fn begin_step(pool: &PgPool, mailer: &Mailer, user: &User, factor: Factor, kind: &str) -> Result<String, ApiError> {
     let reference = secrets::new_token()?;
     let mail = match (factor, &user.email) {
         (Factor::Email, Some(address)) => Some((mail::valid_address(address)?, mail::new_code()?)),
@@ -304,7 +303,7 @@ pub async fn begin_step(pool: &PgPool, mailer: &Mailer, user: &User, factor: Fac
     )))
     .bind(secrets::digest(&reference))
     .bind(user.id)
-    .bind(kind.name())
+    .bind(kind)
     .bind(f64::from(STEP_SECONDS))
     .bind(&user.password_hash)
     .bind(user.totp_since.is_some())
@@ -345,9 +344,9 @@ pub async fn take_try(pool: &PgPool, reference: &str, kind: &str) -> sqlx::Resul
 }
 
 /// Checks the code and returns the locked account. The caller opens the session in the same transaction.
-pub async fn finish_step(pool: &PgPool, keys: &Keys, kind: Kind, reference: &str, code: &str) -> Result<(Transaction<'static, Postgres>, User), ApiError> {
+pub async fn finish_step(pool: &PgPool, keys: &Keys, kind: &str, reference: &str, code: &str) -> Result<(Transaction<'static, Postgres>, User), ApiError> {
     const WRONG_CODE: ApiError = ApiError::Unauthorized("The code is wrong or no longer valid. Sign in again if this stays so.");
-    let id = take_try(pool, reference, kind.name()).await?.ok_or(WRONG_CODE)?;
+    let id = take_try(pool, reference, kind).await?.ok_or(WRONG_CODE)?;
     // For the account, because whoever knows the password can start again as often as they like.
     let attempts = secrets::digest(&format!("code\n{id}"));
     count_attempt(pool, &attempts).await?;
@@ -361,7 +360,7 @@ pub async fn finish_step(pool: &PgPool, keys: &Keys, kind: Kind, reference: &str
         .ok_or(WRONG_CODE)?;
     let right = match sent {
         Some(sent) => sent == mail::code_hash(reference, code),
-        None => second_factor::use_code(&mut transaction, keys, &user, code, matches!(kind, Kind::Console)).await?,
+        None => second_factor::use_code(&mut transaction, keys, &user, code, kind != Kind::Client.name()).await?,
     };
     if !right {
         transaction.rollback().await?;
@@ -422,20 +421,21 @@ pub async fn check_password(pool: &PgPool, address: SocketAddr, username: &str, 
 }
 
 /// Creates a session and returns its token. An account with a second factor must have finished its step.
-pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind) -> Result<String, ApiError> {
+pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind, checked_elsewhere: bool) -> Result<String, ApiError> {
     let token = secrets::new_token()?;
     sqlx::query("DELETE FROM sessions WHERE expires_at <= now()").execute(&mut *connection).await?;
     let created = sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO sessions (token_hash, user_id, kind, expires_at, second_factor) \
-         SELECT $1, id, $3, now() + make_interval(secs => $4), totp_since IS NOT NULL OR email IS NOT NULL FROM users WHERE {UNCHANGED}"
+         SELECT $1, id, $3, now() + make_interval(secs => $4), totp_since IS NOT NULL OR email IS NOT NULL OR $8 FROM users WHERE {UNCHANGED}"
     )))
     .bind(secrets::digest(&token))
     .bind(user.id)
     .bind(kind.name())
-    .bind(f64::from(kind.seconds()))
+    .bind(f64::from(if user.provider_id.is_some() { CONSOLE_SECONDS } else { kind.seconds() }))
     .bind(&user.password_hash)
     .bind(user.totp_since.is_some())
     .bind(&user.email)
+    .bind(checked_elsewhere)
     .execute(&mut *connection)
     .await?;
     if created.rows_affected() == 0 {
@@ -486,7 +486,7 @@ pub async fn forget_attempts(database: impl PgExecutor<'_>, key: &[u8]) -> sqlx:
     Ok(())
 }
 
-async fn record_refusal(pool: &PgPool, user: &User, reason: &str) -> Result<(), ApiError> {
+pub async fn record_refusal(pool: &PgPool, user: &User, reason: &str) -> Result<(), ApiError> {
     let event = Event {
         actor: None,
         action: "session.refused",
@@ -518,6 +518,15 @@ pub async fn current(member: Member, State(pool): State<PgPool>) -> Result<Json<
 pub async fn sign_out(member: Member, State(pool): State<PgPool>) -> Result<impl IntoResponse, ApiError> {
     end(&pool, &member.user, &member.token).await?;
     Ok((StatusCode::NO_CONTENT, set_cookie("", 0)))
+}
+
+/// Whether the sign-in was a short time ago.
+pub async fn is_recent(pool: &PgPool, token: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT FROM sessions WHERE token_hash = $1 AND created_at > now() - make_interval(secs => $2))")
+        .bind(secrets::digest(token))
+        .bind(f64::from(RECENT_SECONDS))
+        .fetch_one(pool)
+        .await
 }
 
 /// Ends one session of this user.

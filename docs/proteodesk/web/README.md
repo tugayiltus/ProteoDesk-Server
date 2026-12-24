@@ -87,6 +87,40 @@ While the mail server does not work, people who use a code by email cannot sign 
 | The mail server has no valid certificate for this name | Enter the name that is in the certificate. For your own certificate authority see [the settings of the service](../server/README.md#run-the-management-api-for-a-test) |
 | The mail server does not offer the encryption that is needed | Choose the other **Encryption**, or turn on encryption at the mail server |
 
+## Let people sign in with their company account
+
+Global administrators only. People can sign in with an account at an OpenID Connect provider. This was tested with Keycloak 26.8. Microsoft Entra ID uses the same standard, but was not tested with a real tenant.
+
+The server operator must first have set the [public address](../server/README.md#run-the-management-api-for-a-test) and [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets).
+
+1. Open **Sign-in providers**. The page shows the redirect address of this service.
+2. At the provider, register a confidential client (a "web" application) with exactly this redirect address. Note its client ID and secret.
+3. Select **Add provider**. Enter a **Name**, which people see on the button, and the **Issuer**, the **Client ID** and the **Client secret** from the provider. The issuer must be the exact text that the provider uses for itself.
+4. Choose who gets an account:
+   - Without **Create an account at the first sign-in**, only people whom you invite can sign in.
+   - With it, everyone whom the provider lets in gets an ordinary account. Limit at the provider who may use this service.
+5. Select **The provider already checks a second factor** only if the provider really asks everyone for one. Otherwise accounts that need a second factor also need the one of this service.
+6. If you want, connect **Groups** of the provider to user groups. At each sign-in the membership in these user groups follows the provider. The provider must send the names in the claim `groups`. A group never makes someone an administrator.
+7. Select **Save**.
+
+Expected result: the sign-in page shows a button for the provider, and the RustDesk client shows **Continue with** and its name.
+
+For Entra ID, let the application send only the groups that are assigned to it. Entra ID sends the object ID of a group in place of its name, and leaves out the list when a person is in too many groups. Without the list, the person loses the connected user groups at the next sign-in.
+
+**Move an existing account to the provider:** select **Invite to** and the name of the provider next to the account, and send the code as for a new account. When the person uses it, the password of the account stops working. The last administrator who can sign in with a password keeps it.
+
+**If the provider is down,** only its accounts cannot sign in. Keep one administrator with a password for this case. A person who is removed at the provider keeps an open session for at most 12 hours. Disable the account here to end it at once.
+
+**If you delete a provider,** the sessions of its accounts end. The accounts stay, and each one needs a new invite.
+
+### Sign in on a device with the provider
+
+1. In the RustDesk client open the sign-in window and select **Continue with** and the name of the provider. The browser opens.
+2. Sign in at the provider. The page **Confirm your sign-in** then shows the name, the ID and the network address of the device.
+3. Compare the ID with the one in the client. Select **Sign in this device** only if you started this yourself. If someone sent you the address, select **Cancel**.
+
+Expected result: **You are signed in**, and the client shows your address book. The session lasts 12 hours.
+
 ## Add an account
 
 1. Select **Add account**.
@@ -306,6 +340,8 @@ To use a token, see the [client deployment guide](../../../../client/docs/proteo
 | You are back on the sign-in page | Your session ended. Sign in again |
 | Setup code refused | It was used, replaced or is older than 24 hours. Ask the server operator for a new one |
 | No administrator can sign in | The server operator can [create a recovery code](../server/README.md#get-back-in-as-administrator) |
+| **Another account already has your user name** | An administrator selects **Invite to** and the name of the provider next to the existing account. Make sure first that both belong to the same person |
+| **The provider cannot be reached** | The provider is down, its issuer is wrong, or its certificate is not trusted. The log of the API shows the cause |
 | A token stopped working | Look at its status under **API tokens**. An expired or revoked token cannot be used again. Add a new one |
 
 ## Not available yet

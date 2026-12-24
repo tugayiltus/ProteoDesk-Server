@@ -60,6 +60,7 @@ test("an administrator invites, disables and enables an account", async ({ page,
   await expect(other.getByRole("heading", { name: "Accept your invite" })).toBeVisible();
   await expectAccessible(other);
   await other.getByLabel("Invite code").fill(code);
+  await other.getByRole("button", { name: "Continue" }).click();
   await other.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await other.getByLabel("Repeat password").fill(PASSWORD);
   await other.getByRole("button", { name: "Set password" }).click();
@@ -93,6 +94,7 @@ test("an administrator whose sessions are ended has to sign in again", async ({ 
   const other = await (await browser.newContext()).newPage();
   await other.goto("/invite/");
   await other.getByLabel("Invite code").fill(code);
+  await other.getByRole("button", { name: "Continue" }).click();
   await other.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await other.getByLabel("Repeat password").fill(PASSWORD);
   await other.getByRole("button", { name: "Set password" }).click();

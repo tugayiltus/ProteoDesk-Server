@@ -15,6 +15,7 @@ use crate::accounts::{Factor, User};
 use crate::devices;
 use crate::http::{ApiError, Page};
 use crate::mail::Mailer;
+use crate::providers;
 use crate::second_factor::Keys;
 use crate::sessions::{self, Kind};
 
@@ -65,9 +66,9 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientPage {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct DeviceInfo {
-    name: String,
-    os: String,
+pub struct DeviceInfo {
+    pub name: String,
+    pub os: String,
 }
 
 #[derive(Deserialize)]
@@ -97,12 +98,14 @@ struct Login {
 /// How the client marks its second request, whatever the kind of the code is.
 const FURTHER_STEP: &str = "email_code";
 
-fn view(user: &User) -> Value {
+pub fn view(user: &User) -> Value {
     json!({ "name": user.username, "display_name": user.display_name, "status": 1, "is_admin": user.is_admin })
 }
 
-pub async fn login_options() -> Json<Value> {
-    Json(json!([]))
+/// The providers in the form that the client expects. It signs in with a password without asking.
+pub async fn login_options(State(pool): State<PgPool>) -> Result<Json<Vec<String>>, ApiError> {
+    let names = providers::names(&pool).await?;
+    Ok(Json(names.iter().map(|name| format!("oidc/{name}")).collect()))
 }
 
 /// The client sends JSON as text/plain, so the body is parsed whatever its type is.
@@ -122,11 +125,11 @@ pub async fn login(
         } else {
             &login.tfa_code
         };
-        sessions::finish_step(&pool, &keys, Kind::Client, &login.secret, code).await?
+        sessions::finish_step(&pool, &keys, Kind::Client.name(), &login.secret, code).await?
     } else {
         let user = sessions::check_password(&pool, address, &login.username, login.password).await?;
         if let Some(factor) = user.factor() {
-            let reference = sessions::begin_step(&pool, &mailer, &user, factor, Kind::Client).await?;
+            let reference = sessions::begin_step(&pool, &mailer, &user, factor, Kind::Client.name()).await?;
             let by = match factor {
                 Factor::App => "tfa_check",
                 Factor::Email => "email_check",
@@ -136,7 +139,7 @@ pub async fn login(
         sessions::refuse_without_factor(&pool, &user).await?;
         (pool.begin().await?, user)
     };
-    let token = sessions::open(&mut transaction, &user, Kind::Client).await?;
+    let token = sessions::open(&mut transaction, &user, Kind::Client, false).await?;
     devices::add(&mut transaction, &user, &login.id, &login.uuid, &login.device_info.name, &login.device_info.os).await?;
     transaction.commit().await?;
     Ok(Json(json!({ "type": "access_token", "access_token": token, "user": view(&user) })))

@@ -3,13 +3,16 @@
 mod common;
 #[path = "common/factor.rs"]
 mod factor;
+#[path = "common/password_steps.rs"]
+mod password_steps;
 
 use std::net::SocketAddr;
 
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, StatusCode};
 use common::{Console, PASSWORD, add_user, admin};
-use factor::{begin, client, code, console, decode, finish, first_step, forget_step, require, root, second_step, set_up};
+use factor::{client, code, console, decode, forget_step, require, root, set_up};
+use password_steps::{begin, finish, first_step, second_step};
 use proteodesk_management::accounts;
 use serde_json::{Value, json};
 use sqlx::PgPool;

@@ -137,11 +137,13 @@ type AccessFormProps = {
   }[];
   action: string;
   send: (values: Values) => Promise<unknown>;
+  /** What the person has to read before the fields. */
+  before?: ReactNode;
   children?: ReactNode;
 };
 
 /** The page of a person who is not signed in: one card with one form. */
-export function AccessForm({ title, description, schema, fields, action, send, children }: AccessFormProps) {
+export function AccessForm({ title, description, schema, fields, action, send, before, children }: AccessFormProps) {
   const defaultValues = Object.fromEntries(fields.map(({ name }) => [name, ""]));
   const { register, handleSubmit, formState } = useForm({ resolver: zodResolver(schema), defaultValues });
   const { mutate, isPending, error } = useMutation({ mutationFn: send });
@@ -153,6 +155,7 @@ export function AccessForm({ title, description, schema, fields, action, send, c
           <CardDescription>{description}</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
+          {before}
           <form noValidate className="grid gap-4" onSubmit={handleSubmit((values) => mutate(values))}>
             {fields.map(({ name, ...field }) => (
               <Field key={name} {...field} {...register(name)} error={formState.errors[name]} />

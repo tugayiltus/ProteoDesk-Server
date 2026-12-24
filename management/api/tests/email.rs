@@ -5,14 +5,20 @@ mod common;
 mod factor;
 #[path = "common/mailbox.rs"]
 mod mailbox;
+#[path = "common/password_steps.rs"]
+mod password_steps;
+#[path = "common/tls.rs"]
+mod tls;
 
 use axum::http::{Method, StatusCode};
 use common::{Console, PASSWORD, add_user};
-use factor::{begin, client, code, console, finish, first_step, require, second_step, set_up};
-use mailbox::{Mailbox, Manner, authority};
+use factor::{client, code, console, require, set_up};
+use mailbox::{Mailbox, Manner};
+use password_steps::{begin, finish, first_step, second_step};
 use proteodesk_management::{accounts, trust_mail_server};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tls::authority;
 
 const ADDRESS: &str = "Root@example.com";
 

@@ -34,7 +34,7 @@ export async function signIn(page: Page, { username, password }: { username: str
   await page.goto("/sign-in/");
   await page.getByLabel("User name").fill(username);
   await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 
 export const PASSWORD = "synthetic user password";
@@ -74,10 +74,12 @@ export function appCode(key: string, later = 0) {
   return String((tag.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
-/** Sets up a second factor on the page My account. Returns the key of the app and the recovery codes. */
-export async function setUpFactor(page: Page, password: string) {
+/** Sets up a second factor on the page My account. An account of a provider has no password. Returns the key of the app and the recovery codes. */
+export async function setUpFactor(page: Page, password?: string) {
   await page.getByRole("button", { name: "Set up" }).click();
-  await page.getByLabel("Password").fill(password);
+  if (password !== undefined) {
+    await page.getByLabel("Password").fill(password);
+  }
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("img", { name: "QR code for the authenticator app" })).toBeVisible();
   const key = await page.getByLabel("Key").inputValue();

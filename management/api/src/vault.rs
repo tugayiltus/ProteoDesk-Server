@@ -19,6 +19,8 @@ pub enum Kind {
     /// A key that no code has confirmed yet.
     NewTotp,
     Smtp,
+    /// The secret of this service at an identity provider.
+    Oidc,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
             Self::Totp => "totp",
             Self::NewTotp => "totp-new",
             Self::Smtp => "smtp",
+            Self::Oidc => "oidc",
         }
     }
 }

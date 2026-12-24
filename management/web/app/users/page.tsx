@@ -11,7 +11,7 @@ import { AssignedStrategy, StrategyPanel } from "@/components/strategy";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { NEEDED, api, type Needed, type Session, type User } from "@/lib/api";
+import { NEEDED, api, type Needed, type Provider, type Session, type User } from "@/lib/api";
 import { useRefresh } from "@/lib/use-refresh";
 
 export default function UsersPage() {
@@ -22,6 +22,7 @@ function Accounts({ session }: { session: Session }) {
   const [page, setPage] = useState(1);
   const [code, setCode] = useState<string>();
   const users = useQuery({ queryKey: ["users", page], queryFn: () => api.users(page) });
+  const providers = useQuery({ queryKey: ["providers"], queryFn: api.providers, enabled: session.is_admin });
   const refresh = useRefresh("users");
   const change = useMutation({ mutationFn: (send: () => Promise<unknown>) => send(), onSettled: refresh });
   return (
@@ -30,7 +31,7 @@ function Accounts({ session }: { session: Session }) {
         <h1 className="text-xl font-semibold">Accounts</h1>
         {canInvite(session) && <InviteDialog session={session} onInvited={refresh} />}
       </div>
-      <ErrorMessage error={change.error ?? users.error} />
+      <ErrorMessage error={change.error ?? users.error ?? providers.error} />
       <InviteCode code={code} onClose={() => setCode(undefined)} />
       <Table>
         <TableHeader>
@@ -57,6 +58,7 @@ function Accounts({ session }: { session: Session }) {
                   <Actions
                     session={session}
                     user={user}
+                    providers={providers.data?.items ?? []}
                     busy={change.isPending}
                     run={(send) => change.mutate(send)}
                     onCode={setCode}
@@ -124,12 +126,13 @@ function status(user: User) {
 type ActionsProps = {
   session: Session;
   user: User;
+  providers: Provider[];
   busy: boolean;
   run: (send: () => Promise<unknown>) => void;
   onCode: (code: string) => void;
 };
 
-function Actions({ session, user, busy, run, onCode }: ActionsProps) {
+function Actions({ session, user, providers, busy, run, onCode }: ActionsProps) {
   const actions = [
     {
       label: user.disabled ? "Enable" : "Disable",
@@ -141,6 +144,10 @@ function Actions({ session, user, busy, run, onCode }: ActionsProps) {
     ...(session.is_admin && user.second_factor && user.id !== session.id
       ? [{ label: "Reset second factor", send: () => api.resetSecondFactor(user.id) }]
       : []),
+    ...(user.external || user.disabled ? [] : providers).map(({ id, name }) => ({
+      label: `Invite to ${name}`,
+      send: async () => onCode(await api.inviteToProvider(user.id, id)),
+    })),
   ];
   return (
     <div className="flex flex-wrap gap-2">

@@ -90,6 +90,8 @@ Prerequisites: Rust 1.100 or newer, a C compiler, Docker and `curl`. Run all ste
 | `PROTEODESK_SERVICE_SECRET` | Lets the ID server ask who may connect. At least 32 characters. Without it, these questions are refused. See [connections](#let-the-server-decide-who-may-connect) |
 | `PROTEODESK_SECRETS_KEY_FILE` | File with the key that seals stored secrets. See [the key for secrets](#create-and-change-the-key-for-secrets) |
 | `PROTEODESK_MAIL_CA_FILE` | File with certificates in PEM format. The API trusts them for the mail server, in addition to those of the operating system. Only for your own certificate authority |
+| `PROTEODESK_PUBLIC_ADDRESS` | The `https://` address where people and clients reach the console and the API, for example `https://remote.example.com`. Enter the same text as **API server** in the clients. Sign-in with a provider needs it |
+| `PROTEODESK_PROVIDER_CA_FILE` | File with certificates in PEM format. The API trusts them for sign-in providers, in addition to those of the operating system. Only for your own certificate authority |
 | `PROTEODESK_MAX_BOOK_ENTRIES` | Most entries in one address book, personal ones included. A number above 0. Default: no limit |
 
 Without `PROTEODESK_TRUSTED_PROXY`, everyone behind the proxy shares one address for the sign-in limit. Never set it to an address that other people can send from.
@@ -117,7 +119,7 @@ Anyone who can run this command can become an administrator. Limit who has a she
 
 ## Create and change the key for secrets
 
-Secrets that the API must read again are sealed in the database with a key from a file. The second factor of accounts needs this key. Without the file nobody can set up a second factor.
+Secrets that the API must read again are sealed in the database with a key from a file. The second factor of accounts and the sign-in providers need this key. Without the file nobody can set up a second factor and no provider can be added.
 
 Create the key. Only the account of the API may read the file:
 

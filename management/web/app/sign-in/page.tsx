@@ -1,12 +1,13 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { z } from "zod";
 
 import { AccessForm, required } from "@/components/form";
+import { ErrorMessage } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import { api, type FurtherStep } from "@/lib/api";
 
@@ -66,9 +67,25 @@ export default function SignInPage() {
         }
       }}
     >
+      <Providers />
       <Link href="/invite" className="text-sm underline">
         I have an invite code
       </Link>
     </AccessForm>
+  );
+}
+
+function Providers() {
+  const names = useQuery({ queryKey: ["provider-names"], queryFn: api.providerNames });
+  const start = useMutation({ mutationFn: (provider: string) => api.startWithProvider({ provider }) });
+  return (
+    <>
+      {names.data?.map((name) => (
+        <Button key={name} variant="outline" disabled={start.isPending} onClick={() => start.mutate(name)}>
+          Sign in with {name}
+        </Button>
+      ))}
+      <ErrorMessage error={start.error ?? names.error} />
+    </>
   );
 }
