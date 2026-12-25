@@ -58,7 +58,8 @@ def rustdesk(machine: list[str], *arguments: str) -> tuple[int, str]:
 
 def main() -> int:
     console = Console(os.environ["API_URL"])
-    first, second = ([*COMPOSE, "exec", "-T", service] for service in ("target", "controller"))
+    # By container name: "compose exec" may pick the third machine, which is a container of the same service.
+    first, second = (["docker", "exec", f"proteodesk-lab-{service}-1"] for service in ("target", "controller"))
     third = ["docker", "exec", THIRD]
     enroll = console.call("POST", "/tokens", {"name": "Lab setup", "scopes": ["enroll"], "days": 1})
     assign = console.call("POST", "/tokens", {"name": "Lab assignment", "scopes": ["assign", "address_books"], "days": 1})

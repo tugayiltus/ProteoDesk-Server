@@ -24,7 +24,8 @@ SEED = json.loads((LAB / "../../contracts/fixtures/seed.json").read_text())
 PASSWORD = "lab-Synthetic-1"
 SECOND = "proteodesk-lab-second"
 SETTINGS = "/root/.config/rustdesk/RustDesk_local.toml"
-TARGET, CONTROLLER = ([*FILES, "exec", "-T", service] for service in ("target", "controller"))
+# By container name: "compose exec" may pick a second container of the service while a check runs one.
+TARGET, CONTROLLER = (["docker", "exec", f"proteodesk-lab-{service}-1"] for service in ("target", "controller"))
 OTHER = ["docker", "exec", SECOND]
 
 
@@ -146,8 +147,11 @@ def main() -> int:
         record = newest()
         check(f"{step}: one record with start and end", ended and total() == before + 1 and bool(record["started_at"]), {k: record[k] for k in ("user", "allowed", "reason", "state", "transport", "attempts")} | {"in time": ended, "new records": total() - before})
 
+    def tries() -> dict[str, int]:
+        return {row["id"]: row["attempts"] for row in console.call("GET", "/connections?page_size=100")["items"]}
+
     def refused(step: str, machine: list[str], why: str) -> None:
-        before = logins(), relayed()
+        before, known = (logins(), relayed()), tries()
         start(machine, target)
         # Without this message the client may not have asked yet, and nothing would have been refused.
         told = wait(lambda: "Connection closed" in client_log(machine), 40)
@@ -156,7 +160,10 @@ def main() -> int:
         check(f"{step}: no login on the target and no relay pair", (logins(), relayed()) == before, "")
         close(machine)
         if why:
-            check(f"{step}: reason in the log", (newest()["allowed"], newest()["reason"]) == (False, why), newest()["reason"])
+            # The service counts a repeated request in the record of the first one, which need not be the newest.
+            counted = [row for row in console.call("GET", "/connections?page_size=100")["items"] if row["attempts"] > known.get(row["id"], 0)]
+            found = [(row["allowed"], row["reason"]) for row in counted]
+            check(f"{step}: reason in the log", found == [(False, why)], found)
 
     def case_baseline() -> None:
         """The stock hbbs and the changed one without admission, for a client that is signed in and one that is not."""
