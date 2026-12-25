@@ -33,6 +33,9 @@ ALTER TABLE users
 -- Set for an invitation that is accepted at this provider instead of with a password.
 ALTER TABLE one_time_codes ADD COLUMN provider_id uuid REFERENCES identity_providers (id) ON DELETE CASCADE;
 
+-- When the person last signed in at the provider. A new session here can come from an old sign-in there.
+ALTER TABLE sessions ADD COLUMN authenticated_at timestamptz;
+
 ALTER TABLE sign_in_steps
     DROP CONSTRAINT sign_in_steps_kind_check,
     ADD CONSTRAINT sign_in_steps_kind_check CHECK (kind IN ('console', 'client', 'email', 'provider'));
@@ -65,6 +68,7 @@ CREATE TABLE sign_in_flows (
     user_id uuid REFERENCES users (id) ON DELETE CASCADE,
     subject text,
     groups text[] NOT NULL DEFAULT '{}',
+    authenticated_at timestamptz,
     -- Set when the person confirmed the device. The client then gets its session.
     confirmed_at timestamptz,
     CHECK (kind = 'console' OR (code_hash IS NOT NULL AND device_id IS NOT NULL AND device_uuid IS NOT NULL)),

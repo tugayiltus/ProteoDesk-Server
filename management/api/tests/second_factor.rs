@@ -174,7 +174,10 @@ async fn a_step_takes_five_codes_and_five_minutes(pool: PgPool) {
         .await
         .unwrap();
     assert!((4.5..=5.0).contains(&minutes), "{minutes}");
-    sqlx::query("UPDATE sign_in_steps SET expires_at = now()").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE sign_in_steps SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(finish(&root, &reference, &code(&key, 0)).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(finish(&root, "unknown", &code(&key, 0)).await.status, StatusCode::UNAUTHORIZED);
 }

@@ -240,7 +240,7 @@ async fn a_session_that_is_not_valid_is_refused(pool: PgPool) {
     for token in ["", "invented", &console_token] {
         messages.push(w.refused(question(token, "ada-pc"), "signed_out").await);
     }
-    sqlx::query("UPDATE sessions SET expires_at = now() WHERE kind = 'client' AND user_id = $1::uuid")
+    sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE kind = 'client' AND user_id = $1::uuid")
         .bind(&w.cem)
         .execute(&pool)
         .await

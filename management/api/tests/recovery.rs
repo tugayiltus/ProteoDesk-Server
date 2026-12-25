@@ -82,7 +82,10 @@ async fn an_old_recovery_code_is_refused(pool: PgPool) {
             .await
             .unwrap();
     assert!((0.9..=1.0).contains(&hours), "{hours}");
-    sqlx::query("UPDATE one_time_codes SET expires_at = now()").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE one_time_codes SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(accept(&console, &expired).await, StatusCode::FORBIDDEN);
     console.signed_in("root", PASSWORD).await;
 }

@@ -14,7 +14,7 @@ use common::{Console, PASSWORD, Reply, add_user};
 use factor::{client, code, forget_step, require, set_up};
 use http_body_util::BodyExt;
 use proteodesk_management::{accept_devices, accounts, trust_providers};
-use provider::{Fault, Person, Provider, parameters, person};
+use provider::{Fault, Person, Provider, Session, parameters, person};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tls::authority;
@@ -107,8 +107,19 @@ async fn arrive(root: &Console, provider: &Provider, person: &Person) -> (Consol
     (browser, problem)
 }
 
+/// What the page shows and then confirms. It is null when nothing waits.
+async fn shown(browser: &Console) -> Value {
+    browser.get("/oidc/pending").await.body["flow"].clone()
+}
+
+async fn confirm_shown(browser: &Console, flow: &Value, code: Option<&str>) -> Reply {
+    browser.post("/oidc/confirm", json!({ "flow": flow, "code": code })).await
+}
+
+/// Confirms what waits in this browser now.
 async fn confirm(browser: &Console, code: Option<&str>) -> Reply {
-    browser.post("/oidc/confirm", json!({ "code": code })).await
+    let flow = shown(browser).await;
+    confirm_shown(browser, &json!(flow.as_str().unwrap_or_default()), code).await
 }
 
 /// The console after the confirmation.
@@ -355,8 +366,9 @@ async fn the_way_back_works_once_and_only_in_the_same_browser(pool: PgPool) {
     let gave_up = format!("{ADDRESS}/admin/v1/oidc/callback?error=access_denied&state={}", parameters(&address)["state"]);
     assert_eq!(come_back(&mut copy, &gave_up).await.as_deref(), Some("refused"));
 
-    assert_eq!(confirm(&first, None).await.status, StatusCode::OK);
-    assert_eq!(confirm(&first, None).await.status, StatusCode::UNAUTHORIZED);
+    let flow = shown(&first).await;
+    assert_eq!(confirm_shown(&first, &flow, None).await.status, StatusCode::OK);
+    assert_eq!(confirm_shown(&first, &flow, None).await.status, StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test]
@@ -366,13 +378,17 @@ async fn a_sign_in_ends_after_five_minutes(pool: PgPool) {
     let address = start(&mut late, json!({ "provider": NAME })).await;
     let (waiting, problem) = arrive(&root, &provider, &ADA).await;
     assert_eq!(problem, None);
+    let flow = shown(&waiting).await;
     let (code, _) = ask(&root, DEVICE).await;
     let longest = "SELECT ceil(extract(epoch FROM max(expires_at) - now()) / 60)::bigint FROM sign_in_flows";
     assert_eq!(count(&pool, longest).await, 5);
-    sqlx::query("UPDATE sign_in_flows SET expires_at = now()").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE sign_in_flows SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(come_back(&mut late, &provider.sign_in(&address, &ADA)).await.as_deref(), Some("expired"));
     assert_eq!(waiting.get("/oidc/pending").await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(confirm(&waiting, None).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(confirm_shown(&waiting, &flow, None).await.status, StatusCode::UNAUTHORIZED);
     let answer = poll(&root, &code, DEVICE, UUID).await;
     assert!(!answer["error"].as_str().unwrap().contains(PENDING), "{answer}");
 }
@@ -421,26 +437,64 @@ async fn a_cancelled_sign_in_stops_the_client(pool: PgPool) {
     let (code, address) = ask(&root, DEVICE).await;
     let mut browser = browser(&root);
     assert_eq!(come_back(&mut browser, &provider.sign_in(&address, &ADA)).await, None);
+    let flow = shown(&browser).await;
     let cancelled = browser.call(Method::DELETE, "/oidc/pending", Value::Null).await;
     assert_eq!(cancelled.status, StatusCode::NO_CONTENT);
-    assert_eq!(confirm(&browser, None).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(confirm_shown(&browser, &flow, None).await.status, StatusCode::UNAUTHORIZED);
     let answer = poll(&root, &code, DEVICE, UUID).await;
     assert!(answer["access_token"].is_null() && answer["error"] != PENDING, "{answer}");
 }
 
 #[sqlx::test]
 async fn too_many_open_sign_ins_are_refused(pool: PgPool) {
-    let (root, _, _) = ready(&pool).await;
+    const PARALLEL: usize = 8;
+    let (root, provider, _) = ready(&pool).await;
     ask(&root, DEVICE).await;
     sqlx::query(
         "INSERT INTO sign_in_flows (state_hash, provider_id, kind, network, nonce, verifier, expires_at) \
-         SELECT int4send(n), provider_id, 'console', network, '', '', expires_at FROM sign_in_flows, generate_series(1, 99) n",
+         SELECT int4send(n), provider_id, 'console', network, '', '', expires_at FROM sign_in_flows, generate_series(1, 98) n",
     )
     .execute(&pool)
     .await
     .unwrap();
+    // One place is left. All of them ask before the provider has answered any of them.
+    provider.fail(Some(Fault::Slow));
+    let mut starts = tokio::task::JoinSet::new();
+    for _ in 0..PARALLEL {
+        let browser = browser(&root);
+        starts.spawn(async move { browser.post("/oidc/start", json!({ "provider": NAME })).await.status });
+    }
+    let answers = starts.join_all().await;
+    let refused = answers.iter().filter(|status| **status == StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.count(), PARALLEL - 1, "{answers:?}");
+}
+
+#[sqlx::test]
+async fn an_unreachable_provider_does_not_free_the_places(pool: PgPool) {
+    let (root, provider, _) = ready(&pool).await;
+    provider.fail(Some(Fault::Page));
     let reply = browser(&root).post("/oidc/start", json!({ "provider": NAME })).await;
-    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{}", reply.body);
+    assert_eq!(count(&pool, "SELECT count(*) FROM sign_in_flows").await, 1);
+}
+
+/// Another tab can bring back another sign-in while the page is open.
+#[sqlx::test]
+async fn only_the_sign_in_on_the_page_is_confirmed(pool: PgPool) {
+    let (root, provider, _) = ready(&pool).await;
+    let mut browser = browser(&root);
+    let (own, address) = ask(&root, DEVICE).await;
+    assert_eq!(come_back(&mut browser, &provider.sign_in(&address, &ADA)).await, None);
+    let on_the_page = shown(&browser).await;
+    let (other, address) = ask(&root, "987654321").await;
+    assert_eq!(come_back(&mut browser, &provider.sign_in(&address, &ADA)).await, None);
+
+    assert_eq!(confirm_shown(&browser, &on_the_page, None).await.status, StatusCode::UNAUTHORIZED);
+    assert!(browser.post("/oidc/confirm", json!({})).await.status.is_client_error());
+    assert_eq!(poll(&root, &other, "987654321", UUID).await["error"], PENDING);
+    assert_eq!(poll(&root, &own, DEVICE, UUID).await["error"], PENDING);
+    assert_eq!(confirm(&browser, None).await.status, StatusCode::OK);
+    assert!(poll(&root, &other, "987654321", UUID).await["access_token"].is_string());
 }
 
 #[sqlx::test]
@@ -669,12 +723,27 @@ async fn a_required_second_factor_also_counts_for_external_accounts(pool: PgPool
 async fn an_account_without_password_changes_its_factor_only_after_a_new_sign_in(pool: PgPool) {
     let (root, provider, _) = ready(&pool).await;
     let ada = enter(&root, &provider, &ADA).await;
-    sqlx::query("UPDATE sessions SET created_at = now() - interval '11 minutes'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(ada.post("/me/second-factor", json!({ "password": "" })).await.status, StatusCode::FORBIDDEN);
-    set_up(&pool, &enter(&root, &provider, &ADA).await).await;
+    let older = "UPDATE sessions SET authenticated_at = authenticated_at - interval '11 minutes'";
+    let asked = async |console: &Console| console.post("/me/second-factor", json!({ "password": "" })).await.status;
+    sqlx::query(older).execute(&pool).await.unwrap();
+    assert_eq!(asked(&ada).await, StatusCode::FORBIDDEN);
+    // The provider opens a new session for whoever has the browser, without a new sign-in.
+    for session in [Session::HourAgo, Session::Unknown] {
+        provider.remember(session);
+        assert_eq!(asked(&enter(&root, &provider, &ADA).await).await, StatusCode::FORBIDDEN);
+    }
+    provider.remember(Session::InAnHour);
+    let ahead = enter(&root, &provider, &ADA).await;
+    sqlx::query(older).execute(&pool).await.unwrap();
+    assert_eq!(asked(&ahead).await, StatusCode::FORBIDDEN);
+
+    provider.remember(Session::HourAgo);
+    assert_eq!(ada.get("/me").await.body["provider"], NAME);
+    let mut browser_of_ada = browser(&root);
+    let address = start(&mut browser_of_ada, json!({ "fresh": NAME })).await;
+    assert_eq!(come_back(&mut browser_of_ada, &provider.sign_in(&address, &ADA)).await, None);
+    let reply = confirm(&browser_of_ada, None).await;
+    set_up(&pool, &opened(&browser_of_ada, reply)).await;
 }
 
 #[sqlx::test]
@@ -737,11 +806,12 @@ async fn a_removed_provider_ends_its_sessions(pool: PgPool) {
     let (root, provider, id) = ready(&pool).await;
     let ada = enter(&root, &provider, &ADA).await;
     let (waiting, _) = arrive(&root, &provider, &ADA).await;
+    let flow = shown(&waiting).await;
     let user = ada.get("/me").await.body["id"].as_str().unwrap().to_owned();
     let removed = root.call(Method::DELETE, &format!("/providers/{id}"), Value::Null).await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
     assert_eq!(ada.get("/session").await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(confirm(&waiting, None).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(confirm_shown(&waiting, &flow, None).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(browser(&root).get("/oidc").await.body, json!([]));
     assert_eq!(count(&pool, "SELECT count(*) FROM sealed_secrets WHERE kind = 'oidc'").await, 0);
     let gone = browser(&root).post("/oidc/start", json!({ "provider": NAME })).await;

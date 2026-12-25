@@ -78,9 +78,9 @@ function Pending() {
       <Waiting />
     );
   }
-  const { device, binds, by } = pending.data;
+  const { flow, device, binds, by } = pending.data;
   if (!device && !binds && !by) {
-    return <Enter />;
+    return <Enter flow={flow} />;
   }
   return <Confirmation pending={pending.data} onEnd={setEnd} />;
 }
@@ -113,9 +113,9 @@ function useEnter() {
 }
 
 /** Opens the console without a question: this browser started the sign-in itself. */
-function Enter() {
+function Enter({ flow }: { flow: string }) {
   const enter = useEnter();
-  const { mutate, error } = useMutation({ mutationFn: () => api.openWithProvider(), onSuccess: enter });
+  const { mutate, error } = useMutation({ mutationFn: () => api.openWithProvider(flow), onSuccess: enter });
   useEffect(() => mutate(), [mutate]);
   return error ? (
     <Ended title="You are not signed in">
@@ -129,15 +129,15 @@ function Enter() {
 type ConfirmationProps = { pending: PendingSignIn; onEnd: (end: "app" | "cancelled") => void };
 
 function Confirmation({ pending, onEnd }: ConfirmationProps) {
-  const { provider, username, device, binds, by } = pending;
+  const { flow, provider, username, device, binds, by } = pending;
   const enter = useEnter();
   const cancel = useMutation({ mutationFn: api.cancelProvider, onSuccess: () => onEnd("cancelled") });
   const confirm = async (code?: string) => {
     if (device) {
-      await api.confirmDevice(code);
+      await api.confirmDevice(flow, code);
       onEnd("app");
     } else {
-      await api.openWithProvider(code);
+      await api.openWithProvider(flow, code);
       enter();
     }
   };

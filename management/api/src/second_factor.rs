@@ -143,7 +143,9 @@ async fn confirmed(pool: &PgPool, member: &Member, input: Password) -> Result<(T
     if member.user.provider_id.is_some() {
         // There is no password to ask for, so the sign-in at the provider must be recent.
         if !sessions::is_recent(pool, &member.token).await? {
-            return Err(ApiError::Forbidden("Sign out and in again first. You can then change this for ten minutes."));
+            return Err(ApiError::Forbidden(
+                "Sign in again at your provider first. You can then change this for ten minutes.",
+            ));
         }
     } else {
         let key = secrets::digest(&format!("password\n{}", member.user.id));
@@ -167,7 +169,12 @@ pub async fn show(member: Member, keys: Keys, mailer: Mailer, State(pool): State
         .bind(member.user.id)
         .fetch_one(&pool)
         .await?;
+    let provider: Option<String> = sqlx::query_scalar("SELECT name FROM identity_providers WHERE id = $1")
+        .bind(member.user.provider_id)
+        .fetch_optional(&pool)
+        .await?;
     let mut body = accounts::view(&member.user);
+    body["provider"] = provider.into();
     body["recovery_codes"] = left.into();
     body["required"] = member.factor_required.into();
     body["available"] = keys.is_some().into();

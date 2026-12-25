@@ -15,6 +15,8 @@ const USER = z.object({
   external: z.boolean(),
 });
 const ACCOUNT = USER.extend({
+  /** The provider where this account signs in, or nothing for an account with a password. */
+  provider: z.string().nullable(),
   recovery_codes: z.number(),
   /** Whether the sign-in rules ask this account for a second factor. */
   required: z.boolean(),
@@ -55,6 +57,8 @@ const PROVIDERS = z.object({
 });
 /** A sign-in that came back from a provider and waits for the person. */
 const PENDING_SIGN_IN = z.object({
+  /** Goes back with the confirmation, so that it counts only for what this page shows. */
+  flow: z.string(),
   provider: z.string(),
   username: z.string(),
   /** The device with the app that waits, or nothing when this browser signs in to the console. */
@@ -424,12 +428,13 @@ export const api = {
     openSession(await call("POST", "/session/code", input)),
   /** The names of the providers for the sign-in page. */
   providerNames: async () => z.array(z.string()).parse(await call("GET", "/oidc")),
-  /** Leaves this page for the provider. */
-  startWithProvider: async (input: { provider: string } | { invite: string }) =>
+  /** Leaves this page for the provider. `fresh` names one that has to ask for the password again. */
+  startWithProvider: async (input: { provider: string } | { invite: string } | { fresh: string }) =>
     window.location.assign(z.object({ url: z.url() }).parse(await call("POST", "/oidc/start", input)).url),
   pendingSignIn: async () => PENDING_SIGN_IN.parse(await call("GET", "/oidc/pending")),
-  openWithProvider: async (code?: string) => openSession(await call("POST", "/oidc/confirm", { code })),
-  confirmDevice: (code?: string) => call("POST", "/oidc/confirm", { code }),
+  openWithProvider: async (flow: string, code?: string) =>
+    openSession(await call("POST", "/oidc/confirm", { flow, code })),
+  confirmDevice: (flow: string, code?: string) => call("POST", "/oidc/confirm", { flow, code }),
   cancelProvider: () => call("DELETE", "/oidc/pending"),
   /** The provider that the invited person has to use, or nothing for a password. */
   lookAtInvite: async (code: string) =>

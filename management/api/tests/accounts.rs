@@ -45,7 +45,10 @@ async fn setup_rejects_wrong_expired_and_replaced_codes(pool: PgPool) {
     let expired = accounts::issue_setup_code(&pool).await.unwrap();
     assert_eq!(attempt("wrong".into()).await.status, StatusCode::FORBIDDEN);
     assert_eq!(attempt(replaced).await.status, StatusCode::FORBIDDEN);
-    sqlx::query("UPDATE one_time_codes SET expires_at = now()").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE one_time_codes SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(attempt(expired).await.status, StatusCode::FORBIDDEN);
 }
 
@@ -113,7 +116,10 @@ async fn impossible_user_names_are_refused_like_unknown_ones(pool: PgPool) {
 #[sqlx::test]
 async fn sign_in_removes_expired_sessions(pool: PgPool) {
     let root = admin(&pool).await;
-    sqlx::query("UPDATE sessions SET expires_at = now()").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
     root.signed_in("root", PASSWORD).await;
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions").fetch_one(&pool).await.unwrap();
     assert_eq!(left, 1);
@@ -127,7 +133,10 @@ async fn protected_routes_need_a_live_session(pool: PgPool) {
         assert_eq!(anonymous.get(path).await.status, StatusCode::UNAUTHORIZED, "{path}");
         assert_eq!(root.get(path).await.status, StatusCode::OK, "{path}");
     }
-    sqlx::query("UPDATE sessions SET expires_at = now()").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(root.get("/users").await.status, StatusCode::UNAUTHORIZED);
 }
 

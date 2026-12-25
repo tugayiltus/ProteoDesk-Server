@@ -39,20 +39,42 @@ function MyAccount() {
   );
 }
 
-type OwnerFormProps = { external: boolean; send: (password: string) => Promise<unknown>; onSent: () => unknown };
+type OwnerFormProps = { provider: string | null; send: (password: string) => Promise<unknown>; onSent: () => unknown };
 
 /** Asks for the password before a change. An account of a provider has none, so its sign-in has to be recent. */
-function OwnerForm({ external, send, onSent }: OwnerFormProps) {
+function OwnerForm({ provider, send, onSent }: OwnerFormProps) {
   const { mutate, isPending, error } = useMutation({ mutationFn: () => send(""), onSuccess: onSent });
-  if (!external) {
+  if (provider === null) {
     return <TextForm label="Password" type="password" action="Continue" send={send} onSent={onSent} />;
   }
   return (
     <>
-      <ErrorMessage error={error} />
+      <RefusedChange error={error} provider={provider} />
       <Button variant="outline" className="justify-self-start" disabled={isPending} onClick={() => mutate()}>
         Continue
       </Button>
+    </>
+  );
+}
+
+type RefusedChangeProps = { error: Error | null; provider: string | null };
+
+/** Shows why a change was refused. For an account of a provider, a new sign-in there is the way out. */
+function RefusedChange({ error, provider }: RefusedChangeProps) {
+  const again = useMutation({ mutationFn: (fresh: string) => api.startWithProvider({ fresh }) });
+  return (
+    <>
+      <ErrorMessage error={again.error ?? error} />
+      {error && provider !== null && (
+        <Button
+          variant="outline"
+          className="justify-self-start"
+          disabled={again.isPending}
+          onClick={() => again.mutate(provider)}
+        >
+          Sign in again with {provider}
+        </Button>
+      )}
     </>
   );
 }
@@ -101,7 +123,7 @@ function SecondFactor({ account }: { account: Account }) {
         <div role="group" aria-label={LABELS[wanted]} className="grid max-w-md gap-3 rounded-md border p-4">
           <p className="text-sm text-muted-foreground">This ends the other sessions of this account.</p>
           <OwnerForm
-            external={account.external}
+            provider={account.provider}
             send={send[wanted]}
             onSent={() => {
               setWanted(undefined);
@@ -210,9 +232,9 @@ function EmailCode({ account }: { account: Account }) {
             </>
           )}
           {!sent && <p className="text-sm text-muted-foreground">This ends the other sessions of this account.</p>}
-          {!sent && wanted === "address" && <AddressForm external={account.external} onSent={setSent} />}
+          {!sent && wanted === "address" && <AddressForm provider={account.provider} onSent={setSent} />}
           {!sent && wanted === "remove" && (
-            <OwnerForm external={account.external} send={api.removeEmail} onSent={done} />
+            <OwnerForm provider={account.provider} send={api.removeEmail} onSent={done} />
           )}
           <Button variant="ghost" className="justify-self-start" onClick={close}>
             Cancel
@@ -223,11 +245,11 @@ function EmailCode({ account }: { account: Account }) {
   );
 }
 
-type AddressFormProps = { external: boolean; onSent: (sent: { reference: string; address: string }) => void };
+type AddressFormProps = { provider: string | null; onSent: (sent: { reference: string; address: string }) => void };
 
-function AddressForm({ external, onSent }: AddressFormProps) {
+function AddressForm({ provider, onSent }: AddressFormProps) {
   const { register, handleSubmit, formState } = useForm({
-    resolver: zodResolver(external ? EXTERNAL_ADDRESS_SCHEMA : ADDRESS_SCHEMA),
+    resolver: zodResolver(provider === null ? ADDRESS_SCHEMA : EXTERNAL_ADDRESS_SCHEMA),
     defaultValues: { address: "", password: "" },
   });
   const { mutate, isPending, error } = useMutation({
@@ -246,7 +268,7 @@ function AddressForm({ external, onSent }: AddressFormProps) {
         {...register("address")}
         error={formState.errors.address}
       />
-      {!external && (
+      {provider === null && (
         <Field
           label="Password"
           type="password"
@@ -255,7 +277,7 @@ function AddressForm({ external, onSent }: AddressFormProps) {
           error={formState.errors.password}
         />
       )}
-      <ErrorMessage error={error} />
+      <RefusedChange error={error} provider={provider} />
       <Button type="submit" variant="outline" className="justify-self-start" disabled={isPending}>
         Send code
       </Button>

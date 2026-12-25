@@ -24,7 +24,8 @@ EXPONENT = b"\x01\x00\x01"
 LIFETIME = 300
 PAGE = """<!doctype html><html lang="en"><title>Test provider</title><form method="post" action="/choose">
 <input type="hidden" name="request" value="{}">
-<label>Name <input name="person"></label> <label>Groups <input name="groups"></label> <button>Continue</button></form>"""
+<label>Name <input name="person"></label> <label>Groups <input name="groups"></label> 
+<label>Minutes since the sign-in <input name="minutes"></label> <button>Continue</button></form>"""
 
 
 def openssl(*arguments, data=None):
@@ -71,13 +72,13 @@ class Provider(BaseHTTPRequestHandler):
         if self.path == "/choose":
             request = dict(parse_qsl(form["request"]))
             code = secrets.token_hex(16)
-            self.codes[code] = request, form["person"], form.get("groups", "")
+            self.codes[code] = request, form["person"], form.get("groups", ""), self.signed_in(request, form)
             self.send_response(303)
             back = urlencode({"code": code, "state": request["state"]})
             self.send_header("Location", f"{request['redirect_uri']}?{back}")
             self.end_headers()
         elif self.path == "/token":
-            request, person, groups = self.codes.pop(form["code"])
+            request, person, groups, signed_in = self.codes.pop(form["code"])
             if text(hashlib.sha256(form["code_verifier"].encode()).digest()) != request["code_challenge"]:
                 self.reply_json({"error": "invalid_grant"}, 400)
                 return
@@ -85,10 +86,18 @@ class Provider(BaseHTTPRequestHandler):
             token = signed({
                 "iss": self.issuer, "aud": request["client_id"], "sub": f"subject of {person}", "iat": now, "exp": now + LIFETIME,
                 "nonce": request["nonce"], "preferred_username": person, "name": person.title(), "groups": groups.split(),
+                "auth_time": signed_in,
             })
             self.reply_json({"access_token": "synthetic", "token_type": "Bearer", "id_token": token})
         else:
             self.reply(404)
+
+    @staticmethod
+    def signed_in(request, form):
+        """The typed time counts only when the service accepts a sign-in from before."""
+        if request.get("prompt") == "login" and request.get("max_age") == "0":
+            return int(time.time())
+        return int(time.time()) - 60 * int(form.get("minutes") or 0)
 
     def reply_json(self, value, status=200):
         self.reply(status, json.dumps(value).encode(), "application/json")

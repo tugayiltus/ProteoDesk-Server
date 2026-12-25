@@ -361,7 +361,10 @@ async fn an_email_code_expires_and_has_five_tries(pool: PgPool) {
     let (root, mailbox) = ready(&pool).await;
     verified(&root, &mailbox, ADDRESS).await;
     let reference = begin(&root, "root").await;
-    sqlx::query("UPDATE sign_in_steps SET expires_at = now()").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE sign_in_steps SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(finish(&root, &reference, &mailbox.code()).await.status, StatusCode::UNAUTHORIZED);
 
     let reference = begin(&root, "root").await;

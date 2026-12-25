@@ -100,6 +100,22 @@ test("a person of the provider protects the account without a password", async (
   await expect(page.getByRole("heading", { name: "My account" })).toBeVisible();
 });
 
+test("a change of the second factor needs a new sign-in at the provider", async ({ page }) => {
+  await page.goto("/sign-in/");
+  await page.getByRole("button", { name: `Sign in with ${NAME}` }).click();
+  await page.getByLabel("Minutes since the sign-in").fill("60");
+  await choose(page, "openid-eda");
+  await page.getByRole("button", { name: "Set up" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("Sign in again at your provider first")).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole("button", { name: `Sign in again with ${NAME}` }).click();
+  await page.getByLabel("Minutes since the sign-in").fill("60");
+  await choose(page, "openid-eda");
+  await expect(page.getByRole("heading", { name: "My account" })).toBeVisible();
+  await setUpFactor(page);
+});
+
 test("the app gets its session only after the confirmation", async ({ page, request }) => {
   const { url, poll } = await ask(request);
   await page.goto(url);

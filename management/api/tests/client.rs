@@ -160,7 +160,7 @@ async fn disabled_expired_and_forced_out_sessions_stop_working(pool: PgPool) {
     assert_eq!(user_status(&console.app, &token).await, StatusCode::UNAUTHORIZED);
 
     let token = login(&console.app, "alice").await;
-    sqlx::query("UPDATE sessions SET expires_at = now() WHERE kind = 'client'")
+    sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE kind = 'client'")
         .execute(&pool)
         .await
         .unwrap();

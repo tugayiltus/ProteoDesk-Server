@@ -4,17 +4,19 @@
 //! someone could send the address of their own waiting client to another person.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
-use openidconnect::core::CoreAuthenticationFlow;
+use openidconnect::core::{CoreAuthPrompt, CoreAuthenticationFlow};
 use openidconnect::{AuthorizationCode, CsrfToken, Nonce, PkceCodeChallenge, PkceCodeVerifier, RequestTokenError, Scope, TokenResponse};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::accounts::{self, User, printable_name, valid_username};
@@ -27,7 +29,7 @@ use crate::mail::Mailer;
 use crate::providers::{self, Claims, NOT_REACHED, Provider, Providers};
 use crate::second_factor::Keys;
 use crate::secrets;
-use crate::sessions::{self, Kind};
+use crate::sessions::{self, Elsewhere, Kind};
 
 /// Lax, because the browser comes from the provider when it needs the cookie.
 const COOKIE: &str = "__Host-proteodesk_flow";
@@ -94,9 +96,15 @@ struct Flow {
     user_id: Option<Uuid>,
     subject: Option<String>,
     groups: Vec<String>,
+    authenticated_at: Option<OffsetDateTime>,
 }
 
 impl Flow {
+    /// Names the sign-in on the page, so that the person confirms this one and no other.
+    fn name(&self) -> String {
+        secrets::hex(&self.state_hash)
+    }
+
     fn is_client(&self) -> bool {
         self.kind == Kind::Client.name()
     }
@@ -123,49 +131,52 @@ fn browser_hash(headers: &HeaderMap) -> Option<Vec<u8>> {
 
 /// What starts a sign-in, besides the provider.
 enum Start {
-    Console { browser_hash: Vec<u8>, invite_hash: Option<Vec<u8>> },
+    Console {
+        browser_hash: Vec<u8>,
+        invite_hash: Option<Vec<u8>>,
+        /// The provider has to ask for the password again, even in a browser that it knows.
+        fresh: bool,
+    },
     Client(Device),
 }
 
 /// Opens a sign-in and returns the address of the provider for it.
 async fn begin(pool: &PgPool, providers: &Providers, provider: &Provider, address: SocketAddr, start: Start) -> Result<String, ApiError> {
     let network = sessions::network(address).to_string();
+    let (state, nonce) = (secrets::new_token()?, secrets::new_token()?);
+    let verifier = secrets::new_token()?;
+    let challenge = PkceCodeChallenge::from_code_verifier_sha256(&PkceCodeVerifier::new(verifier.clone()));
+    let fresh = matches!(start, Start::Console { fresh: true, .. });
+    let (kind, browser_hash, invite_hash, device) = match start {
+        Start::Console { browser_hash, invite_hash, .. } => (Kind::Console, Some(browser_hash), invite_hash, None),
+        Start::Client(device) => (Kind::Client, None, None, Some(device)),
+    };
+    let device = device.as_ref();
     sqlx::query("DELETE FROM sign_in_flows WHERE expires_at <= now()").execute(pool).await?;
+    // The place is taken before the provider is asked, and stays taken when that fails.
+    // So parallel requests cannot pass the limit.
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('sign_in_flows ' || $1, 0))")
+        .bind(&network)
+        .execute(&mut *transaction)
+        .await?;
     let open: i64 = sqlx::query_scalar("SELECT count(*) FROM sign_in_flows WHERE network = $1")
         .bind(&network)
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await?;
     if open >= MAX_OPEN_FLOWS {
         return Err(ApiError::TooManyRequests);
     }
-    let service = providers.connect(pool, provider).await?;
-    let (state, nonce) = (secrets::new_token()?, secrets::new_token()?);
-    let verifier = secrets::new_token()?;
-    let challenge = PkceCodeChallenge::from_code_verifier_sha256(&PkceCodeVerifier::new(verifier.clone()));
-    let (url, state, nonce) = service
-        .authorize_url(
-            CoreAuthenticationFlow::AuthorizationCode,
-            move || CsrfToken::new(state),
-            move || Nonce::new(nonce),
-        )
-        .add_scope(Scope::new("profile".to_owned()))
-        .set_pkce_challenge(challenge)
-        .url();
-    let (kind, browser_hash, invite_hash, device) = match start {
-        Start::Console { browser_hash, invite_hash } => (Kind::Console, Some(browser_hash), invite_hash, None),
-        Start::Client(device) => (Kind::Client, None, None, Some(device)),
-    };
-    let device = device.as_ref();
     sqlx::query(
         "INSERT INTO sign_in_flows (state_hash, provider_id, kind, network, nonce, verifier, expires_at, browser_hash, invite_hash, \
          code_hash, device_id, device_uuid, device_name, device_os, device_address) \
          VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7), $8, $9, $10, $11, $12, $13, $14, $15)",
     )
-    .bind(secrets::digest(state.secret()))
+    .bind(secrets::digest(&state))
     .bind(provider.id)
     .bind(kind.name())
     .bind(network)
-    .bind(nonce.secret())
+    .bind(&nonce)
     .bind(verifier)
     .bind(f64::from(FLOW_SECONDS))
     .bind(browser_hash)
@@ -176,8 +187,23 @@ async fn begin(pool: &PgPool, providers: &Providers, provider: &Provider, addres
     .bind(device.map(|device| devices::clean(&device.info.name, MAX_DEVICE_CHARS)))
     .bind(device.map(|device| devices::clean(&device.info.os, MAX_DEVICE_CHARS)))
     .bind(device.map(|_| address.ip().to_canonical().to_string()))
-    .execute(pool)
+    .execute(&mut *transaction)
     .await?;
+    transaction.commit().await?;
+
+    let service = providers.connect(pool, provider).await?;
+    let mut request = service
+        .authorize_url(
+            CoreAuthenticationFlow::AuthorizationCode,
+            move || CsrfToken::new(state),
+            move || Nonce::new(nonce),
+        )
+        .add_scope(Scope::new("profile".to_owned()))
+        .set_pkce_challenge(challenge);
+    if fresh {
+        request = request.add_prompt(CoreAuthPrompt::Login).set_max_age(Duration::ZERO);
+    }
+    let (url, _, _) = request.url();
     Ok(url.into())
 }
 
@@ -200,6 +226,8 @@ pub async fn names(State(pool): State<PgPool>) -> Result<Json<Vec<String>>, ApiE
 pub enum Way {
     Provider(String),
     Invite(String),
+    /// The provider again, with a new sign-in there.
+    Fresh(String),
 }
 
 pub async fn start(
@@ -208,8 +236,9 @@ pub async fn start(
     providers: Providers,
     Input(way): Input<Way>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let fresh = matches!(way, Way::Fresh(_));
     let (provider, invite_hash) = match way {
-        Way::Provider(name) => (by_name(&pool, &name).await?, None),
+        Way::Provider(name) | Way::Fresh(name) => (by_name(&pool, &name).await?, None),
         Way::Invite(code) => {
             let hash = secrets::digest(&code);
             let provider: Option<Uuid> = sqlx::query_scalar(
@@ -225,6 +254,7 @@ pub async fn start(
     let start = Start::Console {
         browser_hash: secrets::digest(&browser),
         invite_hash,
+        fresh,
     };
     let url = begin(&pool, &providers, &provider, address, start).await?;
     Ok((flow_cookie(&browser), Json(json!({ "url": url }))))
@@ -344,12 +374,18 @@ async fn arrive(pool: &PgPool, providers: &Providers, mailer: &Mailer, flow: &Fl
     };
     let storable = |group: &&String| !group.chars().any(char::is_control);
     let groups: Vec<&String> = claims.additional_claims().groups.iter().filter(storable).collect();
-    let saved = sqlx::query("UPDATE sign_in_flows SET browser_hash = $2, user_id = $3, subject = $4, groups = $5 WHERE state_hash = $1")
+    // A clock that is ahead must not make the sign-in look new for longer.
+    let authenticated_at = claims
+        .auth_time()
+        .and_then(|at| OffsetDateTime::from_unix_timestamp(at.timestamp()).ok())
+        .map(|at| at.min(OffsetDateTime::now_utc()));
+    let saved = sqlx::query("UPDATE sign_in_flows SET browser_hash = $2, user_id = $3, subject = $4, groups = $5, authenticated_at = $6 WHERE state_hash = $1")
         .bind(&flow.state_hash)
         .bind(secrets::digest(&browser))
         .bind(user.id)
         .bind(subject)
         .bind(groups)
+        .bind(authenticated_at)
         .execute(pool)
         .await?;
     Ok(if saved.rows_affected() == 1 { Ok(browser) } else { Err(Problem::Expired) })
@@ -486,6 +522,7 @@ pub async fn pending(State(pool): State<PgPool>, headers: HeaderMap) -> Result<J
         .is_client()
         .then(|| json!({ "id": flow.device_id, "name": flow.device_name, "address": flow.device_address }));
     Ok(Json(json!({
+        "flow": flow.name(),
         "provider": providers::find(&pool, flow.provider_id).await?.name,
         "username": user.username,
         "display_name": user.display_name,
@@ -505,6 +542,8 @@ pub async fn cancel(State(pool): State<PgPool>, headers: HeaderMap) -> Result<St
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Confirmation {
+    /// The sign-in that the page showed. The browser may have come back with another one since then.
+    flow: String,
     /// The code of the second factor, when the account has one.
     code: Option<String>,
 }
@@ -513,6 +552,9 @@ pub struct Confirmation {
 pub async fn confirm(State(pool): State<PgPool>, keys: Keys, headers: HeaderMap, Input(input): Input<Confirmation>) -> Result<Response, ApiError> {
     const NO_CODE: ApiError = ApiError::Unauthorized("Enter the code of your second factor");
     let (flow, user) = waiting(&pool, &headers).await?;
+    if input.flow != flow.name() {
+        return Err(EXPIRED);
+    }
     let provider = providers::find(&pool, flow.provider_id).await?;
     let (mut transaction, user) = if user.factor().is_some() {
         let reference = sessions::cookie(&headers, COOKIE).ok_or(EXPIRED)?;
@@ -549,7 +591,11 @@ pub async fn confirm(State(pool): State<PgPool>, keys: Keys, headers: HeaderMap,
         transaction.commit().await?;
         return Ok(Json(json!({})).into_response());
     }
-    sessions::open_console(transaction, &user, provider.checks_factor).await
+    let elsewhere = Elsewhere {
+        factor: provider.checks_factor,
+        authenticated_at: flow.authenticated_at,
+    };
+    sessions::open_console(transaction, &user, elsewhere).await
 }
 
 /// Moves a locked account from its password to the person at the provider.
@@ -651,11 +697,15 @@ pub async fn poll(State(pool): State<PgPool>, Query(asked): Query<Asked>) -> Res
         .fetch_optional(&mut *transaction)
         .await?
         .ok_or(ENDED)?;
-    let checked_elsewhere: bool = sqlx::query_scalar("SELECT checks_factor FROM identity_providers WHERE id = $1")
+    let factor: bool = sqlx::query_scalar("SELECT checks_factor FROM identity_providers WHERE id = $1")
         .bind(flow.provider_id)
         .fetch_one(&mut *transaction)
         .await?;
-    let token = sessions::open(&mut transaction, &user, Kind::Client, checked_elsewhere).await?;
+    let elsewhere = Elsewhere {
+        factor,
+        authenticated_at: flow.authenticated_at,
+    };
+    let token = sessions::open(&mut transaction, &user, Kind::Client, elsewhere).await?;
     let text = |value: &Option<String>| value.clone().unwrap_or_default();
     let (name, os) = (text(&flow.device_name), text(&flow.device_os));
     devices::add(&mut transaction, &user, &asked.id, &asked.uuid, &name, &os).await?;

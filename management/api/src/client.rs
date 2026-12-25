@@ -17,7 +17,7 @@ use crate::http::{ApiError, Page};
 use crate::mail::Mailer;
 use crate::providers;
 use crate::second_factor::Keys;
-use crate::sessions::{self, Kind};
+use crate::sessions::{self, Elsewhere, Kind};
 
 /// Compared for equality by the client. Change it to make clients send their details again.
 const SYSINFO_VERSION: &str = "1";
@@ -139,7 +139,7 @@ pub async fn login(
         sessions::refuse_without_factor(&pool, &user).await?;
         (pool.begin().await?, user)
     };
-    let token = sessions::open(&mut transaction, &user, Kind::Client, false).await?;
+    let token = sessions::open(&mut transaction, &user, Kind::Client, Elsewhere::default()).await?;
     devices::add(&mut transaction, &user, &login.id, &login.uuid, &login.device_info.name, &login.device_info.os).await?;
     transaction.commit().await?;
     Ok(Json(json!({ "type": "access_token", "access_token": token, "user": view(&user) })))

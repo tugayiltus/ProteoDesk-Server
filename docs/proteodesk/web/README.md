@@ -109,6 +109,8 @@ For Entra ID, let the application send only the groups that are assigned to it. 
 
 **Move an existing account to the provider:** select **Invite to** and the name of the provider next to the account, and send the code as for a new account. When the person uses it, the password of the account stops working. The last administrator who can sign in with a password keeps it.
 
+**To change their second factor here,** people of a provider must have signed in there in the last ten minutes. Otherwise the page shows **Sign in again with** and the name of the provider, which then asks for the password again. The provider must send the time of the sign-in in the claim `auth_time`. Keycloak does so. For Entra ID, add `auth_time` as an optional claim of the ID token. Without it, these changes stay refused.
+
 **If the provider is down,** only its accounts cannot sign in. Keep one administrator with a password for this case. A person who is removed at the provider keeps an open session for at most 12 hours. Disable the account here to end it at once.
 
 **If you delete a provider,** the sessions of its accounts end. The accounts stay, and each one needs a new invite.

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{KeyPair, RSA_PKCS1_SHA256, RsaKeyPair};
@@ -22,6 +22,8 @@ pub const SECRET: &str = "a secret of the provider";
 /// The client name and secret above as HTTP Basic sends them.
 const BASIC: &str = "authorization: basic chjvdgvvzgvzazphk3nly3jldctvzit0agurchjvdmlkzxi=";
 const LIFETIME: u64 = 300;
+const HOUR: u64 = 3600;
+const SLOW: Duration = Duration::from_millis(300);
 
 /// What is wrong with the answers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +42,8 @@ pub enum Fault {
     Redirect,
     /// Names an address for people that is not a web address.
     Page,
+    /// Takes its time for every answer.
+    Slow,
 }
 
 #[derive(Clone)]
@@ -62,12 +66,26 @@ struct Grant {
     nonce: String,
     challenge: String,
     redirect: String,
+    signed_in_at: Option<u64>,
+}
+
+/// When the person entered the password at the provider, which then opens every service without it.
+#[derive(Clone, Copy, Default)]
+pub enum Session {
+    #[default]
+    New,
+    HourAgo,
+    /// The clock of the provider is wrong.
+    InAnHour,
+    /// The provider does not tell.
+    Unknown,
 }
 
 #[derive(Default)]
 struct State {
     grants: HashMap<String, Grant>,
     fault: Option<Fault>,
+    session: Session,
 }
 
 #[derive(Clone)]
@@ -83,6 +101,10 @@ pub fn parameters(address: &str) -> HashMap<String, String> {
 fn key() -> RsaKeyPair {
     let text: String = certificate().1.lines().filter(|line| !line.starts_with('-')).collect();
     RsaKeyPair::from_pkcs8(&BASE64_STANDARD.decode(text).unwrap()).unwrap()
+}
+
+fn seconds() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
 fn encoded(value: &Value) -> String {
@@ -108,6 +130,11 @@ impl Provider {
         self.state.lock().unwrap().fault = fault;
     }
 
+    /// The session that the next people have, unless the service asks for a new sign-in.
+    pub fn remember(&self, session: Session) {
+        self.state.lock().unwrap().session = session;
+    }
+
     pub fn settings(&self, name: &str) -> Value {
         json!({ "name": name, "issuer": self.issuer, "client_id": CLIENT, "secret": SECRET,
                 "sign_up": true, "checks_factor": false, "groups": [] })
@@ -123,7 +150,16 @@ impl Provider {
         let mut state = self.state.lock().unwrap();
         let code = format!("code-{}", state.grants.len());
         let redirect = asked.remove("redirect_uri").unwrap();
+        let now = seconds();
+        let asks_again = asked.get("prompt").is_some_and(|prompt| prompt == "login") && asked.get("max_age").is_some_and(|age| age == "0");
         let grant = Grant {
+            signed_in_at: match state.session {
+                _ if asks_again => Some(now),
+                Session::New => Some(now),
+                Session::HourAgo => Some(now - HOUR),
+                Session::InAnHour => Some(now + HOUR),
+                Session::Unknown => None,
+            },
             person: person.clone(),
             nonce: asked.remove("nonce").unwrap(),
             challenge: asked.remove("code_challenge").unwrap(),
@@ -134,7 +170,7 @@ impl Provider {
     }
 
     fn token(&self, grant: &Grant, fault: Option<Fault>) -> String {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let now = seconds();
         let issued = if fault == Some(Fault::Expired) { now - 2 * LIFETIME } else { now };
         let mut claims = json!({
             "iss": self.issuer, "sub": grant.person.subject, "aud": CLIENT, "nonce": grant.nonce,
@@ -144,6 +180,9 @@ impl Provider {
         });
         if let Some(username) = grant.person.username {
             claims["preferred_username"] = username.into();
+        }
+        if let Some(at) = grant.signed_in_at {
+            claims["auth_time"] = at.into();
         }
         match fault {
             Some(Fault::Issuer) => claims["iss"] = "https://localhost/another".into(),
@@ -226,6 +265,9 @@ impl Provider {
                 break (head.to_owned(), body.to_owned());
             }
         };
+        if self.state.lock().unwrap().fault == Some(Fault::Slow) {
+            tokio::time::sleep(SLOW).await;
+        }
         let (status, body) = self.answer(&head, &body);
         let body = body.to_string();
         let answer = format!(

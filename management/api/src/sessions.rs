@@ -10,6 +10,7 @@ use axum::response::{AppendHeaders, IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::accounts::{self, Factor, User};
@@ -259,7 +260,7 @@ pub async fn sign_in(
         let reference = begin_step(&pool, &mailer, &user, factor, Kind::Console.name()).await?;
         return Ok(Json(json!({ "step": "code", "by": factor.name(), "reference": reference })).into_response());
     }
-    open_console(pool.begin().await?, &user, false).await
+    open_console(pool.begin().await?, &user, Elsewhere::default()).await
 }
 
 #[derive(Deserialize)]
@@ -271,12 +272,20 @@ pub struct FurtherStep {
 
 pub async fn finish_sign_in(State(pool): State<PgPool>, keys: Keys, Input(input): Input<FurtherStep>) -> Result<Response, ApiError> {
     let (transaction, user) = finish_step(&pool, &keys, Kind::Console.name(), &input.reference, &input.code).await?;
-    open_console(transaction, &user, false).await
+    open_console(transaction, &user, Elsewhere::default()).await
 }
 
-/// `checked_elsewhere` tells that the provider of the account already checked a second factor.
-pub async fn open_console(mut transaction: Transaction<'static, Postgres>, user: &User, checked_elsewhere: bool) -> Result<Response, ApiError> {
-    let token = open(&mut transaction, user, Kind::Console, checked_elsewhere).await?;
+/// What the provider of the account did for a sign-in. Nothing for a local account.
+#[derive(Default)]
+pub struct Elsewhere {
+    /// It already checked a second factor.
+    pub factor: bool,
+    /// When it last asked for the password, if it tells.
+    pub authenticated_at: Option<OffsetDateTime>,
+}
+
+pub async fn open_console(mut transaction: Transaction<'static, Postgres>, user: &User, elsewhere: Elsewhere) -> Result<Response, ApiError> {
+    let token = open(&mut transaction, user, Kind::Console, elsewhere).await?;
     let body = session_body(&mut transaction, user, &token).await?;
     transaction.commit().await?;
     Ok((set_cookie(&token, CONSOLE_SECONDS), body).into_response())
@@ -421,12 +430,12 @@ pub async fn check_password(pool: &PgPool, address: SocketAddr, username: &str, 
 }
 
 /// Creates a session and returns its token. An account with a second factor must have finished its step.
-pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind, checked_elsewhere: bool) -> Result<String, ApiError> {
+pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind, elsewhere: Elsewhere) -> Result<String, ApiError> {
     let token = secrets::new_token()?;
     sqlx::query("DELETE FROM sessions WHERE expires_at <= now()").execute(&mut *connection).await?;
     let created = sqlx::query(AssertSqlSafe(format!(
-        "INSERT INTO sessions (token_hash, user_id, kind, expires_at, second_factor) \
-         SELECT $1, id, $3, now() + make_interval(secs => $4), totp_since IS NOT NULL OR email IS NOT NULL OR $8 FROM users WHERE {UNCHANGED}"
+        "INSERT INTO sessions (token_hash, user_id, kind, expires_at, second_factor, authenticated_at) \
+         SELECT $1, id, $3, now() + make_interval(secs => $4), totp_since IS NOT NULL OR email IS NOT NULL OR $8, $9 FROM users WHERE {UNCHANGED}"
     )))
     .bind(secrets::digest(&token))
     .bind(user.id)
@@ -435,7 +444,8 @@ pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind, checke
     .bind(&user.password_hash)
     .bind(user.totp_since.is_some())
     .bind(&user.email)
-    .bind(checked_elsewhere)
+    .bind(elsewhere.factor)
+    .bind(elsewhere.authenticated_at)
     .execute(&mut *connection)
     .await?;
     if created.rows_affected() == 0 {
@@ -520,9 +530,9 @@ pub async fn sign_out(member: Member, State(pool): State<PgPool>) -> Result<impl
     Ok((StatusCode::NO_CONTENT, set_cookie("", 0)))
 }
 
-/// Whether the sign-in was a short time ago.
+/// Whether the person signed in at the provider a short time ago. A session that is new here does not prove that.
 pub async fn is_recent(pool: &PgPool, token: &str) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT FROM sessions WHERE token_hash = $1 AND created_at > now() - make_interval(secs => $2))")
+    sqlx::query_scalar("SELECT EXISTS (SELECT FROM sessions WHERE token_hash = $1 AND authenticated_at > now() - make_interval(secs => $2))")
         .bind(secrets::digest(token))
         .bind(f64::from(RECENT_SECONDS))
         .fetch_one(pool)
