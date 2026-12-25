@@ -1,4 +1,4 @@
-//! The /api routes of the stock client. Their only definition is community/contracts/client-api.yaml.
+//! The /api routes of the stock client. Their only definition is management/contracts/client-api.yaml.
 
 use std::net::SocketAddr;
 
