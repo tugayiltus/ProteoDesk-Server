@@ -1,0 +1,44 @@
+name: proteodesk-laboratory
+
+# Stock clients in containers against the servers. Slow, so it runs at night and by hand.
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [proteodesk/develop]
+    paths:
+      - management/tests/lab/**
+      - .github/workflows/proteodesk-laboratory.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+jobs:
+  sessions:
+    runs-on: ubuntu-24.04-arm # The pinned client package and images are arm64.
+    timeout-minutes: 30
+    env:
+      LAB_OUT: ${{ github.workspace }}/management/tests/lab/target/results
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: management/tests/lab/lab.sh up
+      - run: management/tests/lab/configure.sh
+      - run: management/tests/lab/cases.sh direct relay restart wrong-password wrong-key offline no-internet
+      - if: failure()
+        run: management/tests/lab/lab.sh logs "$LAB_OUT"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: laboratory-sessions
+          path: ${{ env.LAB_OUT }}
