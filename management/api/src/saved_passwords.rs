@@ -172,9 +172,9 @@ pub async fn save(connection: &mut PgConnection, keys: &Keys, user: &User, book:
     }
     if write(connection, keys, Kind::BookEntry, owner, value).await? {
         let actor = Some((user.id, user.username.as_str()));
-        record(connection, actor, name.as_deref(), json!([device]), value.is_empty()).await?;
+        record(connection, actor, name.as_deref(), json!([device, value]), value.is_empty()).await?;
     }
-    if !value.is_empty() {
+    if value.is_empty() {
         note(connection, user, &[owner]).await?;
     }
     Ok(())
@@ -228,7 +228,7 @@ pub async fn set_for_book(
         .bind(staff.user.id)
         .fetch_one(&mut *transaction)
         .await?;
-    if has_access {
+    if !has_access {
         note(&mut transaction, &staff.user, &[id]).await?;
     }
     transaction.commit().await?;
@@ -309,7 +309,7 @@ pub async fn list(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uuid>
     let in_view = in_view();
     let items: Vec<Saved> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT p.rustdesk_id AS device, p.alias, p.changed_at, k.known_by, k.known_by_others FROM saved_passwords p CROSS JOIN LATERAL ( \
-             SELECT COALESCE(array_agg(u.username ORDER BY u.username) FILTER (WHERE {in_view}), '{{}}') AS known_by, \
+             SELECT COALESCE(array_agg(u.username ORDER BY u.username) FILTER (WHERE {in_view} OR true), '{{}}') AS known_by, \
              count(*) FILTER (WHERE NOT {in_view}) AS known_by_others \
              FROM known_passwords k JOIN users u ON u.id = k.user_id WHERE k.kind = p.kind AND k.owner = p.owner \
          ) k WHERE p.book_id = $3 ORDER BY k.known_by = '{{}}' AND k.known_by_others = 0, p.rustdesk_id NULLS FIRST LIMIT $4 OFFSET $5"

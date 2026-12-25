@@ -48,7 +48,7 @@ pub async fn shared(caller: Caller, keys: Keys, State(pool): State<PgPool>, Clie
     let mut transaction = pool.begin().await?;
     // As in `lock`, for all books of the user and always in the same order.
     let locked: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM address_books WHERE id IN (SELECT book_id FROM address_book_access WHERE user_id = $1 AND shared) ORDER BY id FOR SHARE",
+        "SELECT id FROM address_books WHERE id IN (SELECT book_id FROM address_book_access WHERE user_id = $1 AND shared) ORDER BY id",
     )
     .bind(caller.user.id)
     .fetch_all(&mut *transaction)
