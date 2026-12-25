@@ -503,15 +503,15 @@ pub struct InviteCode {
 
 /// Where an invitation leads: to a provider, or to a new password.
 pub async fn look_at_invite(State(pool): State<PgPool>, Input(input): Input<InviteCode>) -> Result<Json<Value>, ApiError> {
-    let provider: Option<String> = sqlx::query_scalar(
-        "SELECT p.name FROM one_time_codes c LEFT JOIN identity_providers p ON p.id = c.provider_id \
+    let (provider, directory): (Option<String>, bool) = sqlx::query_as(
+        "SELECT p.name, p.id IS NOT NULL AND p.issuer IS NULL FROM one_time_codes c LEFT JOIN identity_providers p ON p.id = c.provider_id \
          WHERE c.code_hash = $1 AND c.user_id IS NOT NULL AND c.used_at IS NULL AND c.expires_at > now()",
     )
     .bind(secrets::digest(&input.code))
     .fetch_optional(&pool)
     .await?
     .ok_or(INVALID_CODE)?;
-    Ok(Json(json!({ "provider": provider })))
+    Ok(Json(json!({ "provider": provider, "directory": directory })))
 }
 
 #[derive(Deserialize)]
@@ -529,7 +529,7 @@ pub async fn accept_invite(State(pool): State<PgPool>, Input(input): Input<Invit
     let mut transaction = pool.begin().await?;
     let (id, recovery) = use_code(&mut transaction, &input.code, false).await?;
     let user: User = sqlx::query_as(
-        "UPDATE users SET password_hash = $2, disabled_at = NULL, provider_id = NULL, subject = NULL \
+        "UPDATE users SET password_hash = $2, disabled_at = NULL, provider_id = NULL, subject = NULL, absent_since = NULL \
          WHERE id = $1 AND ($3 OR password_hash IS NULL AND provider_id IS NULL AND disabled_at IS NULL) RETURNING *",
     )
     .bind(id)

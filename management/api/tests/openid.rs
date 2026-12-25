@@ -3,6 +3,8 @@
 mod common;
 #[path = "common/factor.rs"]
 mod factor;
+#[path = "common/keys.rs"]
+mod keys;
 #[path = "common/provider.rs"]
 mod provider;
 #[path = "common/tls.rs"]
@@ -30,7 +32,7 @@ const UUID: &str = "dXVpZA==";
 
 /// The global administrator of a service that trusts the certificate of the provider.
 async fn root(pool: &PgPool) -> Console {
-    let mut root = factor::root(pool).await;
+    let mut root = keys::root(pool).await;
     root.app = trust_providers(accept_devices(root.app, ADDRESS).unwrap(), authority()).unwrap();
     root
 }
@@ -265,7 +267,7 @@ async fn a_provider_cannot_send_people_to_a_program(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_certificate_that_is_not_trusted_ends_the_request(pool: PgPool) {
-    let root = factor::root(&pool).await;
+    let root = keys::root(&pool).await;
     let provider = Provider::open().await;
     let app = accept_devices(root.app.clone(), ADDRESS).unwrap();
     let root = Console { app, ..root };
@@ -380,7 +382,7 @@ async fn a_sign_in_ends_after_five_minutes(pool: PgPool) {
     assert_eq!(problem, None);
     let flow = shown(&waiting).await;
     let (code, _) = ask(&root, DEVICE).await;
-    let longest = "SELECT ceil(extract(epoch FROM max(expires_at) - now()) / 60)::bigint FROM sign_in_flows";
+    let longest = "SELECT round(extract(epoch FROM max(expires_at) - now()) / 60)::bigint FROM sign_in_flows";
     assert_eq!(count(&pool, longest).await, 5);
     sqlx::query("UPDATE sign_in_flows SET expires_at = now() - interval '1 minute'")
         .execute(&pool)
@@ -507,7 +509,7 @@ async fn an_invitation_binds_an_account_and_removes_its_password(pool: PgPool) {
     let invitation = &reply.body["invite_code"];
     assert_eq!(username(&before).await, "ada", "nothing changes before the invitation is used");
     let found = browser(&root).post("/invites/look", json!({ "code": invitation })).await;
-    assert_eq!(found.body, json!({ "provider": NAME }));
+    assert_eq!(found.body, json!({ "provider": NAME, "directory": false }));
     let with_password = json!({ "code": invitation, "password": "another synthetic password" });
     assert_eq!(browser(&root).post("/invites/accept", with_password).await.status, StatusCode::FORBIDDEN);
 

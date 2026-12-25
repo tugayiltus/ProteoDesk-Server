@@ -123,6 +123,36 @@ For Entra ID, let the application send only the groups that are assigned to it. 
 
 Expected result: **You are signed in**, and the client shows your address book. The session lasts 12 hours.
 
+## Let people sign in with their password of an LDAP directory
+
+Global administrators only. People sign in with the same user name and password as at your LDAP directory, on the console and in the RustDesk client. This was tested with OpenLDAP 2.4. The settings for Active Directory were only tested with a substitute that has the same attributes, not with a real domain.
+
+The server operator must first have [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets). If your directory has a certificate of your own authority, they must also set [`PROTEODESK_PROVIDER_CA_FILE`](../server/README.md#run-the-management-api-for-a-test).
+
+1. In the directory, create a search account that can only read. The service uses it to find people and their groups.
+2. Open **Sign-in providers**. Under **Directory** select **Add directory**.
+3. Enter a **Name** and the **Address**. `ldaps://` encrypts from the start, and `ldap://` turns on encryption with StartTLS. The service never sends a password without encryption, and it checks the certificate. Use a host name, not an IPv6 address.
+4. Enter the full name of the **Search account** and its password, and the **Base** where the search for people starts.
+5. For Active Directory leave the other fields as they are. For OpenLDAP enter:
+   - **Filter for people**: `(objectClass=inetOrgPerson)`
+   - **Attribute of the user name**: `uid`
+   - **Attribute of the ID**: **entryUUID**
+6. Choose with **Create an account at the first sign-in** whether everyone who matches the filter gets an ordinary account. Without it, only people whom you invite can sign in.
+7. If you want, connect **Groups** of the directory to user groups, by their full names. A group must list its members in `member` or `uniqueMember`. Members of a group inside the group do not count, and neither do `posixGroup` groups. A group never makes someone an administrator.
+8. Select **Save**. The service signs in to the directory with the search account first, and saves only when that works.
+
+Expected result: people sign in on the usual page with the user name and password of the directory.
+
+The service looks at the directory every 15 minutes. Someone who is gone, is disabled in Active Directory or no longer matches the filter loses every session, and the API tokens stop working. The connected user groups of everyone else are brought up to date. This check does not look at the date when an Active Directory account expires.
+
+**Before you change the base or the filter,** make sure that it still finds everyone. Whoever it does not find loses the open sessions at the next check.
+
+**Move an existing account to the directory:** select **Invite to** and the name of the directory next to the account, and send the code. The person enters it, then the user name and password of the directory. From then on the old password does not work. The last administrator who can sign in with a password keeps it.
+
+**If the directory is down,** only its accounts cannot sign in, and open sessions go on for at most 24 hours. Keep one administrator with a password for this case.
+
+**If you delete the directory,** the sessions of its accounts end. The accounts stay, and each one needs a new invite.
+
 ## Add an account
 
 1. Select **Add account**.

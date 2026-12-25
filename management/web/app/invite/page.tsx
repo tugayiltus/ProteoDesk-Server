@@ -12,15 +12,19 @@ import { api } from "@/lib/api";
 
 const CODE_SCHEMA = z.object({ code: required("invite code") });
 const PASSWORD_SCHEMA = withPassword({});
+const DIRECTORY_SCHEMA = z.object({
+  username: required("user name"),
+  password: z.string().min(1, "Enter your password"),
+});
 
 export default function InvitePage() {
   const router = useRouter();
-  const [invite, setInvite] = useState<{ code: string; provider: string | null }>();
-  const [done, setDone] = useState(false);
+  const [invite, setInvite] = useState<{ code: string; provider: string | null; directory: boolean }>();
+  const [done, setDone] = useState<string>();
   if (done) {
     return (
       <main className="mx-auto grid min-h-screen max-w-md content-center gap-2 p-4" role="status">
-        <h1 className="text-xl font-semibold">Your password is set</h1>
+        <h1 className="text-xl font-semibold">{done}</h1>
         <p>Sign in with your user name in the ProteoDesk or RustDesk app.</p>
         <button type="button" className="justify-self-start underline" onClick={() => router.push("/sign-in")}>
           Administrators sign in to the console
@@ -37,7 +41,26 @@ export default function InvitePage() {
         schema={CODE_SCHEMA}
         fields={[{ name: "code", label: "Invite code", autoComplete: "off" }]}
         action="Continue"
-        send={async ({ code = "" }) => setInvite({ code, provider: await api.lookAtInvite(code) })}
+        send={async ({ code = "" }) => setInvite({ code, ...(await api.lookAtInvite(code)) })}
+      />
+    );
+  }
+  if (invite.directory) {
+    return (
+      <AccessForm
+        key="directory"
+        title="Accept your invite"
+        description={`Enter your user name and password of ${invite.provider}. This account then uses them, and no other password.`}
+        schema={DIRECTORY_SCHEMA}
+        fields={[
+          { name: "username", label: "User name", autoComplete: "username" },
+          { name: "password", label: "Password", type: "password", autoComplete: "current-password" },
+        ]}
+        action="Accept"
+        send={async ({ username = "", password = "" }) => {
+          await api.acceptWithDirectory({ code: invite.code, username, password });
+          setDone("Your account is ready");
+        }}
       />
     );
   }
@@ -54,7 +77,7 @@ export default function InvitePage() {
       action="Set password"
       send={async ({ password = "" }) => {
         await api.acceptInvite({ code: invite.code, password });
-        setDone(true);
+        setDone("Your password is set");
       }}
     />
   );

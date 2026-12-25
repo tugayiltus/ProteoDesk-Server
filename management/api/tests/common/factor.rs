@@ -1,31 +1,16 @@
 //! What tests of the second step at sign-in share.
 
-use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
-use proteodesk_management::vault::{Keyring, new_key};
-use proteodesk_management::{keep_secrets, router, totp};
+use proteodesk_management::totp;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::common::{Console, PASSWORD, admin};
-
-/// A browser of a service that has a key for secrets.
-pub fn console(pool: &PgPool) -> Console {
-    let app = keep_secrets(router(pool.clone()), Keyring::parse(&new_key().unwrap()).unwrap());
-    let app = app.layer(MockConnectInfo(SocketAddr::from(([192, 0, 2, 1], 4000))));
-    Console { app, cookie: None, csrf: None }
-}
-
-pub async fn root(pool: &PgPool) -> Console {
-    admin(pool).await;
-    console(pool).signed_in("root", PASSWORD).await
-}
+use crate::common::{Console, PASSWORD};
 
 /// Reads the text of the key as an authenticator app does (RFC 4648).
 pub fn decode(text: &str) -> Vec<u8> {

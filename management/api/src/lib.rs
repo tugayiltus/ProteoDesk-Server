@@ -11,6 +11,7 @@ mod control_roles;
 mod device_ids;
 mod device_proof;
 mod devices;
+pub mod directory;
 mod disconnects;
 mod enrollment;
 mod events;
@@ -57,6 +58,8 @@ pub fn router(pool: PgPool) -> Router {
         .route("/invites/look", post(accounts::look_at_invite))
         .route("/providers", get(providers::list).post(providers::create))
         .route("/providers/{id}", put(providers::update).delete(providers::remove))
+        .route("/directory", get(directory::show).put(directory::save).delete(directory::remove))
+        .route("/invites/directory", post(directory::accept_invite))
         .route("/oidc", get(openid::names))
         .route("/oidc/start", post(openid::start))
         .route("/oidc/callback", get(openid::come_back))
@@ -183,8 +186,8 @@ pub fn limit_books(router: Router, entries: u32) -> Router {
 }
 
 /// Lets the service keep secrets that it must read again (ADR-0016).
-pub fn keep_secrets(router: Router, keyring: vault::Keyring) -> Router {
-    router.layer(Extension(Arc::new(keyring)))
+pub fn keep_secrets(router: Router, keyring: Arc<vault::Keyring>) -> Router {
+    router.layer(Extension(keyring))
 }
 
 /// Answers hbbs, which proves itself with this secret. Without it `/internal` does not exist.

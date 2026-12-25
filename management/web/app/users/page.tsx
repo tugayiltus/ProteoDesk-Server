@@ -23,6 +23,11 @@ function Accounts({ session }: { session: Session }) {
   const [code, setCode] = useState<string>();
   const users = useQuery({ queryKey: ["users", page], queryFn: () => api.users(page) });
   const providers = useQuery({ queryKey: ["providers"], queryFn: api.providers, enabled: session.is_admin });
+  const directory = useQuery({ queryKey: ["directory"], queryFn: api.directory, enabled: session.is_admin });
+  const elsewhere = [
+    ...(providers.data?.items ?? []),
+    ...(directory.data?.directory ? [directory.data.directory] : []),
+  ];
   const refresh = useRefresh("users");
   const change = useMutation({ mutationFn: (send: () => Promise<unknown>) => send(), onSettled: refresh });
   return (
@@ -31,7 +36,7 @@ function Accounts({ session }: { session: Session }) {
         <h1 className="text-xl font-semibold">Accounts</h1>
         {canInvite(session) && <InviteDialog session={session} onInvited={refresh} />}
       </div>
-      <ErrorMessage error={change.error ?? users.error ?? providers.error} />
+      <ErrorMessage error={change.error ?? users.error ?? providers.error ?? directory.error} />
       <InviteCode code={code} onClose={() => setCode(undefined)} />
       <Table>
         <TableHeader>
@@ -58,7 +63,7 @@ function Accounts({ session }: { session: Session }) {
                   <Actions
                     session={session}
                     user={user}
-                    providers={providers.data?.items ?? []}
+                    providers={elsewhere}
                     busy={change.isPending}
                     run={(send) => change.mutate(send)}
                     onCode={setCode}
@@ -126,7 +131,7 @@ function status(user: User) {
 type ActionsProps = {
   session: Session;
   user: User;
-  providers: Provider[];
+  providers: Pick<Provider, "id" | "name">[];
   busy: boolean;
   run: (send: () => Promise<unknown>) => void;
   onCode: (code: string) => void;

@@ -21,6 +21,8 @@ pub enum Kind {
     Smtp,
     /// The secret of this service at an identity provider.
     Oidc,
+    /// The password of the account that searches the directory.
+    Directory,
 }
 
 impl Kind {
@@ -30,6 +32,7 @@ impl Kind {
             Self::NewTotp => "totp-new",
             Self::Smtp => "smtp",
             Self::Oidc => "oidc",
+            Self::Directory => "directory",
         }
     }
 }

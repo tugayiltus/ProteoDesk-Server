@@ -72,7 +72,7 @@ impl FromRequestParts<PgPool> for ApiToken {
         sqlx::query_as(
             "UPDATE api_tokens t SET last_used_at = now() FROM users u \
              WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now() \
-             AND u.id = t.user_id AND u.is_admin AND u.disabled_at IS NULL \
+             AND u.id = t.user_id AND u.is_admin AND u.disabled_at IS NULL AND u.absent_since IS NULL \
              RETURNING t.id, t.name, t.user_id, t.scopes, u.username",
         )
         .bind(secrets::digest(secret))
@@ -99,7 +99,7 @@ struct Row {
 
 const ROW: &str = "SELECT t.id, t.name, t.scopes, t.created_at, t.expires_at, t.last_used_at, u.username AS created_by, \
      CASE WHEN t.revoked_at IS NOT NULL THEN 'revoked' WHEN t.expires_at <= now() THEN 'expired' \
-     WHEN NOT u.is_admin OR u.disabled_at IS NOT NULL THEN 'suspended' ELSE 'active' END AS state \
+     WHEN NOT u.is_admin OR u.disabled_at IS NOT NULL OR u.absent_since IS NOT NULL THEN 'suspended' ELSE 'active' END AS state \
      FROM api_tokens t JOIN users u ON u.id = t.user_id";
 
 pub async fn list(_: Admin, State(pool): State<PgPool>, page: Page) -> Result<Json<Value>, ApiError> {

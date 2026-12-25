@@ -55,6 +55,21 @@ const PROVIDERS = z.object({
   ready: z.boolean(),
   items: z.array(PROVIDER),
 });
+const DIRECTORY_SETTINGS = z.object({
+  name: z.string(),
+  url: z.string(),
+  search_account: z.string(),
+  base: z.string(),
+  people: z.string(),
+  login_attribute: z.string(),
+  id_attribute: z.enum(["objectGUID", "entryUUID"]),
+  sign_up: z.boolean(),
+  groups: PROVIDER_SETTINGS.shape.groups,
+});
+const DIRECTORY = z.object({
+  ready: z.boolean(),
+  directory: DIRECTORY_SETTINGS.extend({ id: z.string(), accounts: z.number(), answered_at: z.string() }).nullable(),
+});
 /** A sign-in that came back from a provider and waits for the person. */
 const PENDING_SIGN_IN = z.object({
   /** Goes back with the confirmation, so that it counts only for what this page shows. */
@@ -298,6 +313,7 @@ const ERROR = z.object({ error: z.string() });
 
 export type User = z.infer<typeof USER>;
 export type Provider = z.infer<typeof PROVIDER>;
+export type Directory = NonNullable<z.infer<typeof DIRECTORY>["directory"]>;
 export type PendingSignIn = z.infer<typeof PENDING_SIGN_IN>;
 export type Account = z.infer<typeof ACCOUNT>;
 export type Needed = z.infer<typeof SIGN_IN_SETTINGS>["second_factor"];
@@ -436,9 +452,13 @@ export const api = {
     openSession(await call("POST", "/oidc/confirm", { flow, code })),
   confirmDevice: (flow: string, code?: string) => call("POST", "/oidc/confirm", { flow, code }),
   cancelProvider: () => call("DELETE", "/oidc/pending"),
-  /** The provider that the invited person has to use, or nothing for a password. */
+  /** The provider or directory that the invited person has to use, or nothing for a password. */
   lookAtInvite: async (code: string) =>
-    z.object({ provider: z.string().nullable() }).parse(await call("POST", "/invites/look", { code })).provider,
+    z
+      .object({ provider: z.string().nullable(), directory: z.boolean() })
+      .parse(await call("POST", "/invites/look", { code })),
+  acceptWithDirectory: (input: { code: string; username: string; password: string }) =>
+    call("POST", "/invites/directory", input),
   signOut: () => call("DELETE", "/session"),
   account: async () => ACCOUNT.parse(await call("GET", "/me")),
   startSecondFactor: async (password: string) =>
@@ -465,6 +485,10 @@ export const api = {
   saveProvider: (id: string | undefined, input: z.infer<typeof PROVIDER_SETTINGS> & { secret?: string }) =>
     id === undefined ? call("POST", "/providers", input) : call("PUT", `/providers/${id}`, input),
   deleteProvider: (id: string) => call("DELETE", `/providers/${id}`),
+  directory: async () => DIRECTORY.parse(await call("GET", "/directory")),
+  saveDirectory: (input: z.infer<typeof DIRECTORY_SETTINGS> & { password?: string }) =>
+    call("PUT", "/directory", input),
+  deleteDirectory: () => call("DELETE", "/directory"),
   inviteToProvider: async (id: string, provider_id: string) =>
     INVITE.parse(await call("POST", `/users/${id}/provider`, { provider_id })).invite_code,
   resetSecondFactor: (id: string) => call("DELETE", `/users/${id}/second-factor`),

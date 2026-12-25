@@ -4,11 +4,12 @@ use std::env;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use proteodesk_management::vault::{self, KEY_FILE, Keyring};
 use proteodesk_management::{
-    accept_devices, accept_service, accounts, behind_proxy, keep_secrets, limit_books, retention, router, trust_mail_server, trust_providers,
+    accept_devices, accept_service, accounts, behind_proxy, directory, keep_secrets, limit_books, retention, router, trust_mail_server, trust_providers,
 };
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -35,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let keyring = match env::var_os(KEY_FILE) {
-        Some(path) => Some(Keyring::read(Path::new(&path)).context(KEY_FILE)?),
+        Some(path) => Some(Arc::new(Keyring::read(Path::new(&path)).context(KEY_FILE)?)),
         None => None,
     };
     let url = env::var("DATABASE_URL").context("DATABASE_URL is not set")?;
@@ -62,7 +63,13 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let listen = env::var("PROTEODESK_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
+    let provider_authority = match env::var_os("PROTEODESK_PROVIDER_CA_FILE") {
+        Some(path) => Some(std::fs::read_to_string(&path).context("cannot read PROTEODESK_PROVIDER_CA_FILE")?),
+        None => None,
+    };
+    let access = directory::Access::new(keyring.clone(), provider_authority.as_deref()).context("PROTEODESK_PROVIDER_CA_FILE is not usable")?;
     tokio::spawn(retention::keep_clean(pool.clone()));
+    tokio::spawn(directory::keep_checked(pool.clone(), access));
     let mut app = router(pool);
     if let Some(keyring) = keyring {
         app = keep_secrets(app, keyring);
@@ -71,8 +78,7 @@ async fn main() -> anyhow::Result<()> {
         let pem = std::fs::read_to_string(&path).context("cannot read PROTEODESK_MAIL_CA_FILE")?;
         app = trust_mail_server(app, &pem).context("PROTEODESK_MAIL_CA_FILE is not usable")?;
     }
-    if let Some(path) = env::var_os("PROTEODESK_PROVIDER_CA_FILE") {
-        let pem = std::fs::read_to_string(&path).context("cannot read PROTEODESK_PROVIDER_CA_FILE")?;
+    if let Some(pem) = provider_authority {
         app = trust_providers(app, &pem).context("PROTEODESK_PROVIDER_CA_FILE is not usable")?;
     }
     if let Ok(entries) = env::var("PROTEODESK_MAX_BOOK_ENTRIES") {

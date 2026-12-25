@@ -1,0 +1,33 @@
+# The people and groups of directory.spec.ts. Everything here is synthetic.
+dn: dc=example,dc=test
+objectClass: domain
+dc: example
+
+dn: ou=company,dc=example,dc=test
+objectClass: organizationalUnit
+ou: company
+
+dn: cn=service,ou=company,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: service
+sn: service
+userPassword: synthetic search password
+
+dn: cn=Ada,ou=company,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: Ada
+sn: Ada
+uid: directory-ada
+userPassword: synthetic-directory-password
+
+dn: cn=Dora,ou=company,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: Dora
+sn: Dora
+uid: dora.at.the.company
+userPassword: synthetic-directory-password
+
+dn: cn=Support,ou=company,dc=example,dc=test
+objectClass: groupOfNames
+cn: Support
+member: cn=Ada,ou=company,dc=example,dc=test

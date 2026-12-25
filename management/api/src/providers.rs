@@ -79,7 +79,7 @@ pub type Service = Client<
 
 /// The certificates that are trusted for providers instead of those of the operating system.
 #[derive(Clone)]
-pub struct Authority(RootCerts);
+pub struct Authority(Arc<Vec<Certificate<'static>>>);
 
 impl Authority {
     pub fn from_pem(pem: &str) -> anyhow::Result<Self> {
@@ -90,7 +90,11 @@ impl Authority {
             }
         }
         anyhow::ensure!(!certificates.is_empty(), "there is no certificate in the file");
-        Ok(Self(RootCerts::new_with_certs(&certificates)))
+        Ok(Self(Arc::new(certificates)))
+    }
+
+    pub fn certificates(&self) -> impl Iterator<Item = &[u8]> {
+        self.0.iter().map(Certificate::der)
     }
 }
 
@@ -112,7 +116,7 @@ impl std::error::Error for Failed {}
 
 impl Requests {
     fn new(authority: Option<&Authority>) -> Self {
-        let roots = authority.map_or(RootCerts::PlatformVerifier, |Authority(roots)| roots.clone());
+        let roots = authority.map_or(RootCerts::PlatformVerifier, |Authority(certificates)| RootCerts::Specific(certificates.clone()));
         let agent = Agent::config_builder()
             .tls_config(TlsConfig::builder().root_certs(roots).build())
             .https_only(true)
@@ -210,15 +214,16 @@ impl Providers {
 }
 
 pub async fn find(pool: &PgPool, id: Uuid) -> Result<Provider, ApiError> {
-    sqlx::query_as("SELECT * FROM identity_providers WHERE id = $1")
+    sqlx::query_as("SELECT * FROM identity_providers WHERE id = $1 AND issuer IS NOT NULL")
         .bind(id)
         .fetch_optional(pool)
         .await?
         .ok_or(ApiError::NotFound)
 }
 
+/// Those with a page of their own. The directory has none.
 pub async fn names(pool: &PgPool) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar("SELECT name FROM identity_providers ORDER BY lower(name)")
+    sqlx::query_scalar("SELECT name FROM identity_providers WHERE issuer IS NOT NULL ORDER BY lower(name)")
         .fetch_all(pool)
         .await
 }
@@ -227,9 +232,13 @@ pub async fn names(pool: &PgPool) -> sqlx::Result<Vec<String>> {
 
 #[derive(Deserialize, FromRow, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Mapping {
-    name: String,
+pub struct Mapping {
+    pub name: String,
     user_group_id: Uuid,
+}
+
+pub fn usable(text: &str, longest: usize) -> bool {
+    !text.is_empty() && text.len() <= longest && !text.chars().any(char::is_control)
 }
 
 #[derive(Deserialize)]
@@ -268,7 +277,6 @@ impl Wanted {
                 "This issuer stands for every tenant. Enter the issuer of your own tenant, with its ID.",
             ));
         }
-        let usable = |text: &String, longest| !text.is_empty() && text.len() <= longest && !text.chars().any(char::is_control);
         if !usable(&self.client_id, MAX_LOGIN_BYTES) || !self.secret.iter().all(|secret| usable(secret, MAX_LOGIN_BYTES)) {
             return Err(ApiError::BadRequest("The client ID or secret is empty, too long or has control characters"));
         }
@@ -294,29 +302,47 @@ impl Wanted {
         if let Some(secret) = &self.secret {
             second_factor::keyring(keys)?.put(transaction, Kind::Oidc, id, secret.as_bytes()).await?;
         }
-        sqlx::query("DELETE FROM provider_groups WHERE provider_id = $1")
-            .bind(id)
-            .execute(&mut **transaction)
-            .await?;
-        for group in &self.groups {
-            let added = sqlx::query(
-                "INSERT INTO provider_groups (provider_id, name, user_group_id) SELECT $1, $2, id FROM user_groups WHERE id = $3 FOR KEY SHARE \
-                 ON CONFLICT (provider_id, name, user_group_id) DO UPDATE SET name = excluded.name",
-            )
-            .bind(id)
-            .bind(&group.name)
-            .bind(group.user_group_id)
-            .execute(&mut **transaction)
-            .await?;
-            if added.rows_affected() == 0 {
-                return Err(ApiError::BadRequest("One of the user groups does not exist"));
-            }
-        }
-        Ok(())
+        save_groups(transaction, id, &self.groups).await
     }
 }
 
-async fn record(connection: &mut PgConnection, admin: &Admin, action: &'static str, name: &str, changes: Value) -> sqlx::Result<()> {
+pub async fn save_groups(connection: &mut PgConnection, id: Uuid, groups: &[Mapping]) -> Result<(), ApiError> {
+    sqlx::query("DELETE FROM provider_groups WHERE provider_id = $1")
+        .bind(id)
+        .execute(&mut *connection)
+        .await?;
+    for group in groups {
+        let added = sqlx::query(
+            "INSERT INTO provider_groups (provider_id, name, user_group_id) SELECT $1, $2, id FROM user_groups WHERE id = $3 FOR KEY SHARE \
+             ON CONFLICT (provider_id, name, user_group_id) DO UPDATE SET name = excluded.name",
+        )
+        .bind(id)
+        .bind(&group.name)
+        .bind(group.user_group_id)
+        .execute(&mut *connection)
+        .await?;
+        if added.rows_affected() == 0 {
+            return Err(ApiError::BadRequest("One of the user groups does not exist"));
+        }
+    }
+    Ok(())
+}
+
+pub async fn groups_of(pool: &PgPool, id: Uuid) -> sqlx::Result<Vec<Mapping>> {
+    sqlx::query_as("SELECT name, user_group_id FROM provider_groups WHERE provider_id = $1 ORDER BY name, user_group_id")
+        .bind(id)
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn count_accounts(connection: &mut PgConnection, id: Uuid) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM users WHERE provider_id = $1")
+        .bind(id)
+        .fetch_one(connection)
+        .await
+}
+
+pub async fn record(connection: &mut PgConnection, admin: &Admin, action: &'static str, name: &str, changes: Value) -> sqlx::Result<()> {
     let event = Event {
         actor: admin.actor(),
         action,
@@ -329,17 +355,13 @@ async fn record(connection: &mut PgConnection, admin: &Admin, action: &'static s
 
 /// Everything but the secrets.
 pub async fn list(_: Admin, State(pool): State<PgPool>, providers: Providers) -> Result<Json<Value>, ApiError> {
-    let found: Vec<Provider> = sqlx::query_as("SELECT * FROM identity_providers ORDER BY lower(name)").fetch_all(&pool).await?;
+    let found: Vec<Provider> = sqlx::query_as("SELECT * FROM identity_providers WHERE issuer IS NOT NULL ORDER BY lower(name)")
+        .fetch_all(&pool)
+        .await?;
     let mut items = Vec::new();
     for provider in found {
-        let groups: Vec<Mapping> = sqlx::query_as("SELECT name, user_group_id FROM provider_groups WHERE provider_id = $1 ORDER BY name, user_group_id")
-            .bind(provider.id)
-            .fetch_all(&pool)
-            .await?;
-        let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE provider_id = $1")
-            .bind(provider.id)
-            .fetch_one(&pool)
-            .await?;
+        let groups = groups_of(&pool, provider.id).await?;
+        let accounts = count_accounts(&mut *pool.acquire().await?, provider.id).await?;
         items.push(json!({
             "id": provider.id, "name": provider.name, "issuer": provider.issuer, "client_id": provider.client_id,
             "sign_up": provider.sign_up, "checks_factor": provider.checks_factor, "groups": groups, "accounts": accounts,
@@ -396,7 +418,7 @@ pub async fn create(
 pub async fn update(admin: Admin, keys: Keys, State(pool): State<PgPool>, Path(id): Path<Uuid>, Input(wanted): Input<Wanted>) -> Result<StatusCode, ApiError> {
     let wanted = wanted.check()?;
     let mut transaction = pool.begin().await?;
-    let before: Provider = sqlx::query_as("SELECT * FROM identity_providers WHERE id = $1 FOR UPDATE")
+    let before: Provider = sqlx::query_as("SELECT * FROM identity_providers WHERE id = $1 AND issuer IS NOT NULL FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut *transaction)
         .await?
@@ -422,8 +444,13 @@ pub async fn update(admin: Admin, keys: Keys, State(pool): State<PgPool>, Path(i
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Its accounts stay, but nobody can sign in to them until an administrator invites them again.
 pub async fn remove(admin: Admin, State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
+    let provider = find(&pool, id).await?;
+    forget(&pool, &admin, provider.id, Kind::Oidc).await
+}
+
+/// Its accounts stay, but nobody can sign in to them until an administrator invites them again.
+pub async fn forget(pool: &PgPool, admin: &Admin, id: Uuid, secret: Kind) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     // Accounts before the provider, as every sign-in locks them.
     sqlx::query("SELECT id FROM users WHERE provider_id = $1 ORDER BY id FOR UPDATE")
@@ -435,19 +462,19 @@ pub async fn remove(admin: Admin, State(pool): State<PgPool>, Path(id): Path<Uui
         .fetch_optional(&mut *transaction)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let users: Vec<Uuid> = sqlx::query_scalar("UPDATE users SET provider_id = NULL, subject = NULL WHERE provider_id = $1 RETURNING id")
+    let users: Vec<Uuid> = sqlx::query_scalar("UPDATE users SET provider_id = NULL, subject = NULL, absent_since = NULL WHERE provider_id = $1 RETURNING id")
         .bind(id)
         .fetch_all(&mut *transaction)
         .await?;
     for user in &users {
         accounts::revoke_sessions(&mut transaction, *user, None).await?;
     }
-    vault::remove(&mut transaction, Kind::Oidc, id).await?;
+    vault::remove(&mut transaction, secret, id).await?;
     sqlx::query("DELETE FROM identity_providers WHERE id = $1")
         .bind(id)
         .execute(&mut *transaction)
         .await?;
-    record(&mut transaction, &admin, "provider.delete", &name, json!({ "accounts": users.len() })).await?;
+    record(&mut transaction, admin, "provider.delete", &name, json!({ "accounts": users.len() })).await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

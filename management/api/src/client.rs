@@ -13,6 +13,7 @@ use sqlx::PgPool;
 
 use crate::accounts::{Factor, User};
 use crate::devices;
+use crate::directory::Access;
 use crate::http::{ApiError, Page};
 use crate::mail::Mailer;
 use crate::providers;
@@ -114,6 +115,7 @@ pub async fn login(
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     keys: Keys,
     mailer: Mailer,
+    access: Access,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let Ok(login) = serde_json::from_slice::<Login>(&body) else {
@@ -127,7 +129,7 @@ pub async fn login(
         };
         sessions::finish_step(&pool, &keys, Kind::Client.name(), &login.secret, code).await?
     } else {
-        let user = sessions::check_password(&pool, address, &login.username, login.password).await?;
+        let user = sessions::check_password(&pool, &access, address, &login.username, login.password).await?;
         if let Some(factor) = user.factor() {
             let reference = sessions::begin_step(&pool, &mailer, &user, factor, Kind::Client.name()).await?;
             let by = match factor {

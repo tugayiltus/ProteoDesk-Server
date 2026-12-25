@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::accounts::{self, User};
 use crate::audit::{self, Event};
+use crate::directory::{self, Access};
 use crate::http::{ApiError, Input};
 use crate::mail::{self, Mailer};
 use crate::secrets;
@@ -139,8 +140,9 @@ pub struct Password {
 }
 
 /// Asks for the password again and then locks the account.
-async fn confirmed(pool: &PgPool, member: &Member, input: Password) -> Result<(Transaction<'static, Postgres>, User), ApiError> {
-    if member.user.provider_id.is_some() {
+async fn confirmed(pool: &PgPool, access: &Access, member: &Member, input: Password) -> Result<(Transaction<'static, Postgres>, User), ApiError> {
+    let directory = directory::responsible(pool, Some(&member.user)).await?;
+    if member.user.provider_id.is_some() && directory.is_none() {
         // There is no password to ask for, so the sign-in at the provider must be recent.
         if !sessions::is_recent(pool, &member.token).await? {
             return Err(ApiError::Forbidden(
@@ -150,7 +152,11 @@ async fn confirmed(pool: &PgPool, member: &Member, input: Password) -> Result<(T
     } else {
         let key = secrets::digest(&format!("password\n{}", member.user.id));
         sessions::count_attempt(pool, &key).await?;
-        if !secrets::verify_password(input.password, member.user.password_hash.clone()).await? {
+        let right = match directory {
+            Some(directory) => directory::is_password(pool, access, &directory, &member.user, &input.password).await?,
+            None => secrets::verify_password(input.password, member.user.password_hash.clone()).await?,
+        };
+        if !right {
             return Err(WRONG_PASSWORD);
         }
         sessions::forget_attempts(pool, &key).await?;
@@ -158,7 +164,11 @@ async fn confirmed(pool: &PgPool, member: &Member, input: Password) -> Result<(T
     let mut transaction = pool.begin().await?;
     let user = accounts::lock_user(&mut transaction, member.user.id).await?;
     // The account may have been recovered or disabled since the password was checked.
-    if user.password_hash != member.user.password_hash || user.provider_id != member.user.provider_id || user.disabled_at.is_some() {
+    if user.password_hash != member.user.password_hash
+        || user.provider_id != member.user.provider_id
+        || user.subject != member.user.subject
+        || user.disabled_at.is_some()
+    {
         return Err(sessions::SIGNED_OUT);
     }
     Ok((transaction, user))
@@ -169,7 +179,7 @@ pub async fn show(member: Member, keys: Keys, mailer: Mailer, State(pool): State
         .bind(member.user.id)
         .fetch_one(&pool)
         .await?;
-    let provider: Option<String> = sqlx::query_scalar("SELECT name FROM identity_providers WHERE id = $1")
+    let provider: Option<String> = sqlx::query_scalar("SELECT name FROM identity_providers WHERE id = $1 AND issuer IS NOT NULL")
         .bind(member.user.provider_id)
         .fetch_optional(&pool)
         .await?;
@@ -185,9 +195,9 @@ pub async fn show(member: Member, keys: Keys, mailer: Mailer, State(pool): State
 }
 
 /// Makes a key that counts only after a code of it was entered.
-pub async fn start(member: Member, keys: Keys, State(pool): State<PgPool>, Input(input): Input<Password>) -> Result<Json<Value>, ApiError> {
+pub async fn start(member: Member, keys: Keys, access: Access, State(pool): State<PgPool>, Input(input): Input<Password>) -> Result<Json<Value>, ApiError> {
     let keyring = keyring(&keys)?;
-    let (mut transaction, user) = confirmed(&pool, &member, input).await?;
+    let (mut transaction, user) = confirmed(&pool, &access, &member, input).await?;
     let key = secrets::random::<KEY_BYTES>()?;
     keyring.put(&mut transaction, Kind::NewTotp, user.id, &key).await?;
     transaction.commit().await?;
@@ -245,8 +255,13 @@ async fn keep_only(connection: &mut PgConnection, member: &Member, second_factor
     Ok(())
 }
 
-pub async fn replace_recovery_codes(member: Member, State(pool): State<PgPool>, Input(input): Input<Password>) -> Result<Json<Value>, ApiError> {
-    let (mut transaction, user) = confirmed(&pool, &member, input).await?;
+pub async fn replace_recovery_codes(
+    member: Member,
+    access: Access,
+    State(pool): State<PgPool>,
+    Input(input): Input<Password>,
+) -> Result<Json<Value>, ApiError> {
+    let (mut transaction, user) = confirmed(&pool, &access, &member, input).await?;
     if user.totp_since.is_none() {
         return Err(NOT_SET_UP);
     }
@@ -257,8 +272,8 @@ pub async fn replace_recovery_codes(member: Member, State(pool): State<PgPool>, 
     Ok(Json(json!({ "recovery_codes": codes })))
 }
 
-pub async fn remove(member: Member, State(pool): State<PgPool>, Input(input): Input<Password>) -> Result<StatusCode, ApiError> {
-    let (mut transaction, user) = confirmed(&pool, &member, input).await?;
+pub async fn remove(member: Member, access: Access, State(pool): State<PgPool>, Input(input): Input<Password>) -> Result<StatusCode, ApiError> {
+    let (mut transaction, user) = confirmed(&pool, &access, &member, input).await?;
     if user.totp_since.is_none() {
         return Err(NOT_SET_UP);
     }
@@ -283,9 +298,15 @@ pub struct NewAddress {
 const EMAIL_STEP: &str = "email";
 
 /// Sends a code to an address, which counts only after the code was entered.
-pub async fn ask_email(member: Member, mailer: Mailer, State(pool): State<PgPool>, Input(input): Input<NewAddress>) -> Result<Json<Value>, ApiError> {
+pub async fn ask_email(
+    member: Member,
+    mailer: Mailer,
+    access: Access,
+    State(pool): State<PgPool>,
+    Input(input): Input<NewAddress>,
+) -> Result<Json<Value>, ApiError> {
     let address = mail::valid_address(&input.address)?;
-    let (mut transaction, user) = confirmed(&pool, &member, Password { password: input.password }).await?;
+    let (mut transaction, user) = confirmed(&pool, &access, &member, Password { password: input.password }).await?;
     let reference = secrets::new_token()?;
     let code = mail::new_code()?;
     sqlx::query("DELETE FROM sign_in_steps WHERE user_id = $1 AND kind = $2")
@@ -346,8 +367,8 @@ pub async fn confirm_email(member: Member, State(pool): State<PgPool>, Input(inp
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn remove_email(member: Member, State(pool): State<PgPool>, Input(input): Input<Password>) -> Result<StatusCode, ApiError> {
-    let (mut transaction, user) = confirmed(&pool, &member, input).await?;
+pub async fn remove_email(member: Member, access: Access, State(pool): State<PgPool>, Input(input): Input<Password>) -> Result<StatusCode, ApiError> {
+    let (mut transaction, user) = confirmed(&pool, &access, &member, input).await?;
     if user.email.is_none() {
         return Err(ApiError::Conflict("This account has no email address"));
     }

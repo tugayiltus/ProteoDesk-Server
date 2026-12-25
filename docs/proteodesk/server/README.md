@@ -91,7 +91,7 @@ Prerequisites: Rust 1.100 or newer, a C compiler, Docker and `curl`. Run all ste
 | `PROTEODESK_SECRETS_KEY_FILE` | File with the key that seals stored secrets. See [the key for secrets](#create-and-change-the-key-for-secrets) |
 | `PROTEODESK_MAIL_CA_FILE` | File with certificates in PEM format. The API trusts them for the mail server, in addition to those of the operating system. Only for your own certificate authority |
 | `PROTEODESK_PUBLIC_ADDRESS` | The `https://` address where people and clients reach the console and the API, for example `https://remote.example.com`. Enter the same text as **API server** in the clients. Sign-in with a provider needs it |
-| `PROTEODESK_PROVIDER_CA_FILE` | File with certificates in PEM format. The API then trusts only these for sign-in providers, and no longer those of the operating system. Only for your own certificate authority |
+| `PROTEODESK_PROVIDER_CA_FILE` | File with certificates in PEM format. The API then trusts only these for sign-in providers and the LDAP directory, and no longer those of the operating system. Only for your own certificate authority |
 | `PROTEODESK_MAX_BOOK_ENTRIES` | Most entries in one address book, personal ones included. A number above 0. Default: no limit |
 
 Without `PROTEODESK_TRUSTED_PROXY`, everyone behind the proxy shares one address for the sign-in limit. Never set it to an address that other people can send from.

@@ -3,11 +3,13 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { Controller, useFieldArray, useForm } from "react-hook-form";
+import { Controller, FormProvider, useForm } from "react-hook-form";
 import { z } from "zod";
 
 import { Console, Delete } from "@/components/console";
-import { Check, Field, Select, required } from "@/components/form";
+import { Directory } from "@/components/directory";
+import { Check, Field, required } from "@/components/form";
+import { GROUPS, GroupMapping } from "@/components/group-mapping";
 import { ErrorMessage } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,12 +31,21 @@ const SCHEMA = z.object({
   secret: z.string().trim(),
   sign_up: z.boolean(),
   checks_factor: z.boolean(),
-  groups: z.array(z.object({ name: required("group"), user_group_id: z.string().min(1, "Choose a user group") })),
+  groups: GROUPS,
 });
 const EMPTY = { name: "", issuer: "", client_id: "", sign_up: false, checks_factor: false, groups: [] };
 
 export default function ProvidersPage() {
-  return <Console page="/sign-in-providers">{() => <Providers />}</Console>;
+  return (
+    <Console page="/sign-in-providers">
+      {() => (
+        <>
+          <Providers />
+          <Directory />
+        </>
+      )}
+    </Console>
+  );
 }
 
 function Providers() {
@@ -146,12 +157,11 @@ function Details({ provider, onSaved }: { provider: Provider; onSaved: () => voi
 
 function ProviderForm({ provider, onSaved }: { provider?: Provider; onSaved: () => void }) {
   const refresh = useRefresh("providers");
-  const userGroups = useQuery({ queryKey: ["user-groups", "all"], queryFn: api.allUserGroups });
-  const { register, control, handleSubmit, formState } = useForm({
+  const form = useForm({
     resolver: zodResolver(SCHEMA),
     defaultValues: { ...EMPTY, ...provider, secret: "" },
   });
-  const groups = useFieldArray({ control, name: "groups" });
+  const { register, control, handleSubmit, formState } = form;
   const { mutate, isPending, error } = useMutation({
     mutationFn: ({ secret, ...rest }: z.infer<typeof SCHEMA>) =>
       api.saveProvider(provider?.id, { ...rest, secret: secret || undefined }),
@@ -162,102 +172,64 @@ function ProviderForm({ provider, onSaved }: { provider?: Provider; onSaved: () 
   });
   const { errors } = formState;
   return (
-    <form noValidate className="grid gap-4" onSubmit={handleSubmit((values) => mutate(values))}>
-      <Field
-        label="Name"
-        hint="People see it on the sign-in page"
-        autoComplete="off"
-        {...register("name")}
-        error={errors.name}
-      />
-      <Field
-        label="Issuer"
-        hint={
-          provider
-            ? "Cannot change, because the accounts belong to it"
-            : "For Entra ID: https://login.microsoftonline.com/<tenant ID>/v2.0"
-        }
-        autoComplete="off"
-        readOnly={provider !== undefined}
-        {...register("issuer")}
-        error={errors.issuer}
-      />
-      <Field label="Client ID" autoComplete="off" {...register("client_id")} error={errors.client_id} />
-      <Field
-        label="Client secret"
-        hint={provider ? "Never shown. Leave it empty to keep the saved one." : "Never shown again"}
-        type="password"
-        autoComplete="new-password"
-        {...register("secret")}
-        error={errors.secret}
-      />
-      <Controller
-        control={control}
-        name="sign_up"
-        render={({ field }) => (
-          <Check label="Create an account at the first sign-in" checked={field.value} onChange={field.onChange} />
-        )}
-      />
-      <Controller
-        control={control}
-        name="checks_factor"
-        render={({ field }) => (
-          <Check label="The provider already checks a second factor" checked={field.value} onChange={field.onChange} />
-        )}
-      />
-      <fieldset className="grid gap-3">
-        <legend className="mb-1 text-sm font-medium">Groups</legend>
-        <p className="text-sm text-muted-foreground">
-          At each sign-in, membership in these user groups follows the provider. Other user groups stay as they are.
-        </p>
-        {groups.fields.map((group, index) => (
-          <div key={group.id} className="grid gap-2 rounded-md border p-3">
-            <Field
-              label="Group at the provider"
-              hint="The value in the claim groups. Entra ID sends the object ID."
-              autoComplete="off"
-              {...register(`groups.${index}.name`)}
-              error={errors.groups?.[index]?.name}
+    <FormProvider {...form}>
+      <form noValidate className="grid gap-4" onSubmit={handleSubmit((values) => mutate(values))}>
+        <Field
+          label="Name"
+          hint="People see it on the sign-in page"
+          autoComplete="off"
+          {...register("name")}
+          error={errors.name}
+        />
+        <Field
+          label="Issuer"
+          hint={
+            provider
+              ? "Cannot change, because the accounts belong to it"
+              : "For Entra ID: https://login.microsoftonline.com/<tenant ID>/v2.0"
+          }
+          autoComplete="off"
+          readOnly={provider !== undefined}
+          {...register("issuer")}
+          error={errors.issuer}
+        />
+        <Field label="Client ID" autoComplete="off" {...register("client_id")} error={errors.client_id} />
+        <Field
+          label="Client secret"
+          hint={provider ? "Never shown. Leave it empty to keep the saved one." : "Never shown again"}
+          type="password"
+          autoComplete="new-password"
+          {...register("secret")}
+          error={errors.secret}
+        />
+        <Controller
+          control={control}
+          name="sign_up"
+          render={({ field }) => (
+            <Check label="Create an account at the first sign-in" checked={field.value} onChange={field.onChange} />
+          )}
+        />
+        <Controller
+          control={control}
+          name="checks_factor"
+          render={({ field }) => (
+            <Check
+              label="The provider already checks a second factor"
+              checked={field.value}
+              onChange={field.onChange}
             />
-            <Select label="User group" {...register(`groups.${index}.user_group_id`)}>
-              <option value="">Choose a group</option>
-              {userGroups.data?.map(({ id, name }) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </Select>
-            {errors.groups?.[index]?.user_group_id && (
-              <p role="alert" className="text-sm text-destructive">
-                {errors.groups[index].user_group_id.message}
-              </p>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="justify-self-start"
-              aria-label={`Remove group ${index + 1}`}
-              onClick={() => groups.remove(index)}
-            >
-              Remove
-            </Button>
-          </div>
-        ))}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="justify-self-start"
-          onClick={() => groups.append({ name: "", user_group_id: "" })}
-        >
-          Add group
+          )}
+        />
+        <GroupMapping
+          label="Group at the provider"
+          hint="The value in the claim groups. Entra ID sends the object ID."
+          when="At each sign-in"
+        />
+        <ErrorMessage error={error} />
+        <Button type="submit" className="justify-self-start" disabled={isPending}>
+          Save
         </Button>
-      </fieldset>
-      <ErrorMessage error={error ?? userGroups.error} />
-      <Button type="submit" className="justify-self-start" disabled={isPending}>
-        Save
-      </Button>
-    </form>
+      </form>
+    </FormProvider>
   );
 }

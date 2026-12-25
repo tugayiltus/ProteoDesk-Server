@@ -25,6 +25,14 @@ export CONSOLE_URL
 caddy="$(docker run -d --rm -p "127.0.0.1:${CONSOLE_URL##*:}:8443" -e PROTEODESK_SITE=https://localhost:8443 \
   -e "PROTEODESK_API=host.docker.internal:${API_URL##*:}" -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
   -v "$PWD/out:/srv:ro" caddy:2-alpine)"
-trap 'docker rm -f "$caddy" >/dev/null' EXIT
+trap 'docker rm -f "$caddy" ${directory:+"$directory"} >/dev/null' EXIT
+directory="$(docker create --rm --tmpfs /var/lib/ldap -v "$TOOLS/../api/tests/ldap:/config:ro" \
+  -p 127.0.0.1::636 --entrypoint /usr/sbin/slapd osixia/openldap:1.5.0 -f /config/slapd-tls.conf -h "ldap:/// ldaps:///" -d 0)"
+docker cp -q "$MAILBOX/." "$directory:/certificate" # Docker may not see the temporary folder, so it is not mounted.
+docker start "$directory" >/dev/null
+for _ in $(seq 1 60); do docker exec "$directory" ldapwhoami -x >/dev/null 2>&1 && break; sleep 0.5; done
+docker exec -i "$directory" ldapadd -x -D cn=admin,dc=example,dc=test -w synthetic <tests/directory.ldif >/dev/null
+DIRECTORY_URL="ldaps://localhost:$(docker port "$directory" 636/tcp | head -1 | sed 's/.*://')"
+export DIRECTORY_URL
 for _ in $(seq 1 60); do curl -fsk "$CONSOLE_URL/admin/v1/health" >/dev/null && break; sleep 0.25; done
 npm run test -- "$@"

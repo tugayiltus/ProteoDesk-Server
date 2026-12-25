@@ -208,7 +208,7 @@ async fn begin(pool: &PgPool, providers: &Providers, provider: &Provider, addres
 }
 
 async fn by_name(pool: &PgPool, name: &str) -> Result<Provider, ApiError> {
-    sqlx::query_as("SELECT * FROM identity_providers WHERE name = $1")
+    sqlx::query_as("SELECT * FROM identity_providers WHERE name = $1 AND issuer IS NOT NULL")
         .bind(name)
         .fetch_optional(pool)
         .await?
@@ -453,48 +453,58 @@ async fn who(pool: &PgPool, provider: &Provider, flow: &Flow, claims: &Claims) -
     }
     match known {
         Some(user) => Ok(Ok(user)),
-        None if provider.sign_up => sign_up(pool, provider, claims).await,
+        None if provider.sign_up => {
+            let Some(Ok(username)) = claims.preferred_username().map(|name| valid_username(name.as_str())) else {
+                return Ok(Err(Problem::NameUnusable));
+            };
+            let full_name = claims.name().and_then(|names| names.get(None)).map(|name| name.as_str());
+            let created = sign_up(pool, (provider.id, &provider.name), &username, full_name, subject).await?;
+            Ok(created.ok_or(Problem::NameTaken))
+        }
         None => Ok(Err(Problem::NotInvited)),
     }
 }
 
 /// Creates an ordinary account at the first sign-in. A name that is taken is never joined with its account.
-async fn sign_up(pool: &PgPool, provider: &Provider, claims: &Claims) -> Outcome<User> {
-    let Some(Ok(username)) = claims.preferred_username().map(|name| valid_username(name.as_str())) else {
-        return Ok(Err(Problem::NameUnusable));
-    };
-    let full_name = claims.name().and_then(|names| names.get(None)).map(|name| name.as_str());
-    let display_name = full_name.and_then(printable_name).unwrap_or(&username);
+/// The provider is given by its ID and name, and a taken name as `None`.
+pub async fn sign_up(
+    pool: &PgPool,
+    (provider, provider_name): (Uuid, &str),
+    username: &str,
+    full_name: Option<&str>,
+    subject: &str,
+) -> Result<Option<User>, ApiError> {
+    let display_name = full_name.and_then(printable_name).unwrap_or(username);
     let mut transaction = pool.begin().await?;
     let created: Option<User> = sqlx::query_as(
         "INSERT INTO users (id, username, display_name, is_admin, provider_id, subject) VALUES ($1, $2, $3, false, $4, $5) \
          ON CONFLICT DO NOTHING RETURNING *",
     )
     .bind(Uuid::new_v4())
-    .bind(&username)
+    .bind(username)
     .bind(display_name)
-    .bind(provider.id)
-    .bind(claims.subject().as_str())
+    .bind(provider)
+    .bind(subject)
     .fetch_optional(&mut *transaction)
     .await?;
     let (action, scope, changes) = match created {
         Some(_) => (
             "user.create",
             "users",
-            json!({ "display_name": display_name, "is_admin": false, "provider": provider.name }),
+            json!({ "display_name": display_name, "is_admin": false, "provider": provider_name }),
         ),
-        None => ("session.refused", "sessions", json!({ "reason": "name taken", "provider": provider.name })),
+        None => ("session.refused", "sessions", json!({ "reason": "name taken", "provider": provider_name })),
     };
     let event = Event {
         actor: None,
         action,
         scope,
-        target: &username,
+        target: username,
         changes,
     };
     audit::record_own(&mut transaction, event).await?;
     transaction.commit().await?;
-    Ok(created.ok_or(Problem::NameTaken))
+    Ok(created)
 }
 
 // The confirmation
@@ -582,11 +592,11 @@ pub async fn confirm(State(pool): State<PgPool>, keys: Keys, headers: HeaderMap,
         return Err(EXPIRED);
     }
     let user = match &flow.invite_hash {
-        Some(invite) => bind(&mut transaction, &provider, user, invite, flow.subject.as_deref()).await?,
+        Some(invite) => bind(&mut transaction, (provider.id, &provider.name), user, invite, flow.subject.as_deref()).await?,
         None if user.provider_id == Some(provider.id) && user.subject == flow.subject => user,
         None => return Err(EXPIRED),
     };
-    follow_groups(&mut transaction, &provider, &user, &flow.groups).await?;
+    follow_groups(&mut transaction, provider.id, &user, &flow.groups).await?;
     if flow.is_client() {
         transaction.commit().await?;
         return Ok(Json(json!({})).into_response());
@@ -599,14 +609,20 @@ pub async fn confirm(State(pool): State<PgPool>, keys: Keys, headers: HeaderMap,
 }
 
 /// Moves a locked account from its password to the person at the provider.
-async fn bind(connection: &mut PgConnection, provider: &Provider, user: User, invite: &[u8], subject: Option<&str>) -> Result<User, ApiError> {
+pub async fn bind(
+    connection: &mut PgConnection,
+    (provider, provider_name): (Uuid, &str),
+    user: User,
+    invite: &[u8],
+    subject: Option<&str>,
+) -> Result<User, ApiError> {
     const OTHER_ACCOUNT: ApiError = ApiError::Conflict("This person already has another account here");
     let used = sqlx::query(
         "UPDATE one_time_codes SET used_at = now() WHERE code_hash = $1 AND user_id = $2 AND provider_id = $3 AND used_at IS NULL AND expires_at > now()",
     )
     .bind(invite)
     .bind(user.id)
-    .bind(provider.id)
+    .bind(provider)
     .execute(&mut *connection)
     .await?;
     if used.rows_affected() == 0 {
@@ -621,7 +637,7 @@ async fn bind(connection: &mut PgConnection, provider: &Provider, user: User, in
     }
     let bound = sqlx::query_as("UPDATE users SET password_hash = NULL, provider_id = $2, subject = $3 WHERE id = $1 RETURNING *")
         .bind(user.id)
-        .bind(provider.id)
+        .bind(provider)
         .bind(subject)
         .fetch_one(&mut *connection)
         .await;
@@ -635,18 +651,18 @@ async fn bind(connection: &mut PgConnection, provider: &Provider, user: User, in
         action: "user.bind",
         scope: "users",
         target: &bound.username,
-        changes: json!({ "provider": provider.name }),
+        changes: json!({ "provider": provider_name }),
     };
     audit::record(connection, event).await?;
     Ok(bound)
 }
 
 /// Makes the memberships in the mapped groups match what the provider said. All other groups stay as they are.
-async fn follow_groups(connection: &mut PgConnection, provider: &Provider, user: &User, named: &[String]) -> Result<(), ApiError> {
+pub async fn follow_groups(connection: &mut PgConnection, provider: Uuid, user: &User, named: &[String]) -> Result<(), ApiError> {
     let mapped: Vec<(Uuid, bool)> = sqlx::query_as(
         "SELECT user_group_id, bool_or(name = ANY($2)) FROM provider_groups WHERE provider_id = $1 GROUP BY user_group_id ORDER BY user_group_id",
     )
-    .bind(provider.id)
+    .bind(provider)
     .bind(named)
     .fetch_all(&mut *connection)
     .await?;

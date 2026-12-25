@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::accounts::{self, Factor, User};
 use crate::audit::{self, Event};
+use crate::directory::{self, Access};
 use crate::http::{ApiError, Input};
 use crate::mail::{self, Mailer};
 use crate::second_factor::{self, Keys};
@@ -253,9 +254,10 @@ pub async fn sign_in(
     State(pool): State<PgPool>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     mailer: Mailer,
+    access: Access,
     Input(credentials): Input<Credentials>,
 ) -> Result<Response, ApiError> {
-    let user = check_password(&pool, address, &credentials.username, credentials.password).await?;
+    let user = check_password(&pool, &access, address, &credentials.username, credentials.password).await?;
     if let Some(factor) = user.factor() {
         let reference = begin_step(&pool, &mailer, &user, factor, Kind::Console.name()).await?;
         return Ok(Json(json!({ "step": "code", "by": factor.name(), "reference": reference })).into_response());
@@ -295,7 +297,7 @@ pub async fn open_console(mut transaction: Transaction<'static, Postgres>, user:
 /// and with the same second factor as before. The row lock orders this against a parallel
 /// change, which ends all sessions and steps.
 const UNCHANGED: &str = "id = $2 AND disabled_at IS NULL AND password_hash IS NOT DISTINCT FROM $5 AND (totp_since IS NOT NULL) = $6 \
-                         AND email IS NOT DISTINCT FROM $7 FOR SHARE";
+                         AND email IS NOT DISTINCT FROM $7 AND provider_id IS NOT DISTINCT FROM $8 AND subject IS NOT DISTINCT FROM $9 FOR SHARE";
 
 /// Notes a correct password, or the answer of a provider, and returns the reference for the code that is still missing.
 pub async fn begin_step(pool: &PgPool, mailer: &Mailer, user: &User, factor: Factor, kind: &str) -> Result<String, ApiError> {
@@ -308,7 +310,7 @@ pub async fn begin_step(pool: &PgPool, mailer: &Mailer, user: &User, factor: Fac
     sqlx::query("DELETE FROM sign_in_steps WHERE expires_at <= now()").execute(pool).await?;
     let created = sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO sign_in_steps (reference_hash, user_id, kind, expires_at, code_hash) \
-         SELECT $1, id, $3, now() + make_interval(secs => $4), $8 FROM users WHERE {UNCHANGED}"
+         SELECT $1, id, $3, now() + make_interval(secs => $4), $10 FROM users WHERE {UNCHANGED}"
     )))
     .bind(secrets::digest(&reference))
     .bind(user.id)
@@ -317,6 +319,8 @@ pub async fn begin_step(pool: &PgPool, mailer: &Mailer, user: &User, factor: Fac
     .bind(&user.password_hash)
     .bind(user.totp_since.is_some())
     .bind(&user.email)
+    .bind(user.provider_id)
+    .bind(&user.subject)
     .bind(code_hash)
     .execute(pool)
     .await?;
@@ -403,19 +407,29 @@ pub fn network(address: SocketAddr) -> IpAddr {
     }
 }
 
+/// What the sign-in attempts of one address for one user name are counted under.
+pub fn attempts_of(address: SocketAddr, username: &str) -> Vec<u8> {
+    secrets::digest(&format!("{}\n{username}", network(address)))
+}
+
 /// Returns the enabled user with this password, within the attempt limit.
-pub async fn check_password(pool: &PgPool, address: SocketAddr, username: &str, password: String) -> Result<User, ApiError> {
+pub async fn check_password(pool: &PgPool, access: &Access, address: SocketAddr, username: &str, password: String) -> Result<User, ApiError> {
     // Such a name cannot exist, and PostgreSQL cannot even store some of them.
     let Ok(username) = accounts::valid_username(username) else {
         return Err(refused());
     };
-    let key = secrets::digest(&format!("{}\n{username}", network(address)));
+    let key = attempts_of(address, &username);
     count_attempt(pool, &key).await?;
 
     let user: Option<User> = sqlx::query_as("SELECT * FROM users WHERE username = $1")
         .bind(&username)
         .fetch_optional(pool)
         .await?;
+    if let Some(directory) = directory::responsible(pool, user.as_ref()).await? {
+        let user = directory::sign_in(pool, access, &directory, &username, &password).await?;
+        forget_attempts(pool, &key).await?;
+        return Ok(user);
+    }
     let hash = user.as_ref().and_then(|user| user.password_hash.clone());
     let matches = secrets::verify_password(password, hash).await?;
     let Some(user) = user else {
@@ -429,22 +443,30 @@ pub async fn check_password(pool: &PgPool, address: SocketAddr, username: &str, 
     Ok(user)
 }
 
+/// Such an account is asked about only when the person signs in, so its sessions are short. The
+/// accounts of the directory are checked again and again.
+const AT_OPENID_PROVIDER: &str = "provider_id IN (SELECT id FROM identity_providers WHERE issuer IS NOT NULL)";
+
 /// Creates a session and returns its token. An account with a second factor must have finished its step.
 pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind, elsewhere: Elsewhere) -> Result<String, ApiError> {
     let token = secrets::new_token()?;
     sqlx::query("DELETE FROM sessions WHERE expires_at <= now()").execute(&mut *connection).await?;
     let created = sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO sessions (token_hash, user_id, kind, expires_at, second_factor, authenticated_at) \
-         SELECT $1, id, $3, now() + make_interval(secs => $4), totp_since IS NOT NULL OR email IS NOT NULL OR $8, $9 FROM users WHERE {UNCHANGED}"
+         SELECT $1, id, $3, now() + make_interval(secs => CASE WHEN {AT_OPENID_PROVIDER} THEN $11 ELSE $4 END), \
+         totp_since IS NOT NULL OR email IS NOT NULL OR $10, $12 FROM users WHERE {UNCHANGED}"
     )))
     .bind(secrets::digest(&token))
     .bind(user.id)
     .bind(kind.name())
-    .bind(f64::from(if user.provider_id.is_some() { CONSOLE_SECONDS } else { kind.seconds() }))
+    .bind(f64::from(kind.seconds()))
     .bind(&user.password_hash)
     .bind(user.totp_since.is_some())
     .bind(&user.email)
+    .bind(user.provider_id)
+    .bind(&user.subject)
     .bind(elsewhere.factor)
+    .bind(f64::from(CONSOLE_SECONDS))
     .bind(elsewhere.authenticated_at)
     .execute(&mut *connection)
     .await?;

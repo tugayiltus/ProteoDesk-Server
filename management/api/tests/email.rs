@@ -3,6 +3,8 @@
 mod common;
 #[path = "common/factor.rs"]
 mod factor;
+#[path = "common/keys.rs"]
+mod keys;
 #[path = "common/mailbox.rs"]
 mod mailbox;
 #[path = "common/password_steps.rs"]
@@ -12,7 +14,8 @@ mod tls;
 
 use axum::http::{Method, StatusCode};
 use common::{Console, PASSWORD, add_user};
-use factor::{client, code, console, require, set_up};
+use factor::{client, code, require, set_up};
+use keys::console;
 use mailbox::{Mailbox, Manner};
 use password_steps::{begin, finish, first_step, second_step};
 use proteodesk_management::{accounts, trust_mail_server};
@@ -24,7 +27,7 @@ const ADDRESS: &str = "Root@example.com";
 
 /// The global administrator of a service that trusts the certificate of the mailbox.
 async fn root(pool: &PgPool) -> Console {
-    let mut root = factor::root(pool).await;
+    let mut root = keys::root(pool).await;
     root.app = trust_mail_server(root.app, authority()).unwrap();
     root
 }
@@ -197,7 +200,7 @@ async fn nothing_is_sent_without_encryption(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_server_with_a_wrong_certificate_gets_no_password(pool: PgPool) {
-    let mut root = factor::root(&pool).await;
+    let mut root = keys::root(&pool).await;
     for (manner, security) in [(Manner::Tls, "tls"), (Manner::StartTls, "starttls")] {
         let mailbox = Mailbox::open(manner).await;
         root.app = console(&pool).app;
