@@ -97,3 +97,41 @@ test("a book is shared with a user group and with everyone", async ({ page, requ
   await dialog.getByRole("button", { name: "Remove share: Everyone" }).click();
   await expect(dialog.getByRole("combobox", { name: "Access of Everyone" })).toHaveCount(0);
 });
+
+test("a manager does not see names outside the own groups", async ({ page, browser, request }, {
+  project,
+  repeatEachIndex,
+}) => {
+  const suffix = `${project.name}-${repeatEachIndex}`;
+  const [manager, hidden, book] = [`jan-${suffix}`, `kim-${suffix}`, `Vault-${suffix}`];
+  await addClient(request, manager);
+  await addClient(request, hidden);
+  await signIn(page, ADMIN);
+  await goTo(page, "Address books");
+  await page.getByLabel("New address book name").fill(book);
+  await page.getByRole("button", { name: "Add address book" }).click();
+  await expect(page.getByRole("row").filter({ hasText: book })).toContainText(ADMIN.username);
+  await open(page, book);
+  const dialog = page.getByRole("dialog");
+  for (const name of [manager, hidden]) {
+    await dialog.getByLabel("User name to share with").fill(name);
+    await dialog.getByRole("button", { name: "Share with account" }).click();
+    await expect(dialog.getByRole("combobox", { name: `Access of ${name}` })).toHaveValue("read");
+  }
+  await expect(dialog.getByText("that you may not see")).toHaveCount(0);
+  const access = dialog.getByRole("combobox", { name: `Access of ${manager}` });
+  await access.selectOption("Full control");
+  await expect(access).toBeEnabled();
+  await expect(access).toHaveValue("full");
+
+  const other = await (await browser.newContext()).newPage();
+  await signIn(other, { username: manager, password: PASSWORD });
+  await expect(other.getByRole("row").filter({ hasText: book })).toContainText("Outside your groups");
+  await open(other, book);
+  const own = other.getByRole("dialog");
+  await expect(own.getByRole("combobox", { name: `Access of ${manager}` })).toHaveValue("full");
+  await expect(own.getByText("1 more share is with accounts or groups that you may not see.")).toBeVisible();
+  await expect(own.getByRole("combobox", { name: `Access of ${hidden}` })).toHaveCount(0);
+  await expectAccessible(other);
+  await other.close();
+});

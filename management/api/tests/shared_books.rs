@@ -334,7 +334,7 @@ async fn a_manager_can_change_a_share_with_someone_they_cannot_see(pool: PgPool)
     w.share(json!({ "username": "cem" }), "write").await;
     let ada = w.console("ada").await;
     let path = format!("/address-books/{}/shares", w.book);
-    let shares = ada.get(&path).await.body;
+    let shares = w.root.get(&path).await.body;
     let cem = shares["items"].as_array().unwrap().iter().find(|share| share["name"] == "cem").unwrap();
     let id = cem["id"].as_str().unwrap();
     let change = ada.call(Method::PATCH, &format!("{path}/{id}"), json!({ "rule": "read" })).await;
@@ -347,6 +347,86 @@ async fn a_manager_can_change_a_share_with_someone_they_cannot_see(pool: PgPool)
         assert_eq!(reply.status, StatusCode::NOT_FOUND, "a share of another book");
     }
     assert_eq!(w.client("cem").await.books().await, World::servers(1));
+}
+
+/// The accounts, groups or everyone in a reply with shares, as `(kind, name)`.
+fn targets(shares: &Value) -> Vec<(&str, &str)> {
+    let items = shares["items"].as_array().unwrap();
+    items
+        .iter()
+        .map(|share| (share["kind"].as_str().unwrap(), share["name"].as_str().unwrap()))
+        .collect()
+}
+
+/// Gives `eve` full control of the book and rights in user groups.
+async fn group_administrator(w: &World, rights: &[(&str, &str)]) -> Console {
+    let id = add_user(&w.root, "eve").await;
+    for (group, right) in rights {
+        let path = format!("/user-groups/{group}/rights/{id}");
+        assert!(w.root.call(Method::PUT, &path, json!({ "rights": [right] })).await.status.is_success());
+    }
+    w.share(json!({ "username": "eve" }), "full").await;
+    w.console("eve").await
+}
+
+#[sqlx::test]
+async fn a_group_administrator_sees_only_the_names_of_the_group(pool: PgPool) {
+    let w = world(&pool).await;
+    let sales = created(&w.root, "/user-groups", json!({ "name": "Sales" })).await;
+    let eve = group_administrator(&w, &[(&w.support, "view_members"), (&sales, "assign_devices")]).await;
+    for target in [
+        json!({ "username": "ben" }),
+        json!({ "username": "cem" }),
+        json!({ "user_group_id": w.support }),
+        json!({ "user_group_id": sales }),
+        json!({ "everyone": true }),
+    ] {
+        w.share(target, "read").await;
+    }
+    let book = format!("/address-books/{}", w.book);
+    let path = format!("{book}/shares");
+
+    let shares = eve.get(&path).await.body;
+    let seen = [("everyone", "Everyone"), ("user", "ben"), ("user", "eve"), ("user_group", "Support")];
+    assert_eq!(targets(&shares), seen);
+    assert_eq!((&shares["total"], &shares["others"]), (&json!(4), &json!(2)));
+    let listed = eve.get("/address-books").await.body;
+    assert_eq!((&listed["total"], &listed["items"][0]["owner"]), (&json!(1), &Value::Null));
+    let renamed = eve.call(Method::PATCH, &book, json!({ "name": "Racks" })).await;
+    assert_eq!((renamed.status, &renamed.body["owner"]), (StatusCode::OK, &Value::Null));
+
+    let shares = w.root.get(&path).await.body;
+    let all = [
+        ("everyone", "Everyone"),
+        ("user", "ben"),
+        ("user", "cem"),
+        ("user", "eve"),
+        ("user_group", "Sales"),
+        ("user_group", "Support"),
+    ];
+    assert_eq!(targets(&shares), all);
+    assert_eq!((&shares["total"], &shares["others"]), (&json!(6), &json!(0)));
+    assert_eq!(w.root.get("/address-books").await.body["items"][0]["owner"], "root");
+
+    let given = w.root.call(Method::PATCH, &book, json!({ "owner": "ben" })).await;
+    assert_eq!((given.status, &given.body["owner"]), (StatusCode::OK, &json!("ben")));
+    assert_eq!(eve.get("/address-books").await.body["items"][0]["owner"], "ben", "a member of the group");
+}
+
+#[sqlx::test]
+async fn hidden_shares_leave_no_gap_in_the_pages(pool: PgPool) {
+    let w = world(&pool).await;
+    let eve = group_administrator(&w, &[(&w.support, "manage_members")]).await;
+    for name in ["ada", "ben", "cem"] {
+        w.share(json!({ "username": name }), "read").await;
+    }
+    // Cem is hidden and comes before Eve.
+    for (page, expected) in [(1, vec![("user", "ada")]), (2, vec![("user", "ben")]), (3, vec![("user", "eve")]), (4, vec![])] {
+        let path = format!("/address-books/{}/shares?page={page}&page_size=1", w.book);
+        let shares = eve.get(&path).await.body;
+        assert_eq!(targets(&shares), expected, "page {page}");
+        assert_eq!((&shares["total"], &shares["others"]), (&json!(3), &json!(1)), "page {page}");
+    }
 }
 
 #[sqlx::test]
