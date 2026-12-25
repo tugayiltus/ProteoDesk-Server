@@ -62,7 +62,7 @@ jobs:
           SUITE: ${{ matrix.suite }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
-          LIMIT: ${{ inputs.limit || 3 }}
+          LIMIT: ${{ inputs.limit || 0 }}
         run: python3 tests/guards/run.py "$SUITE" --shard "$SHARD" --shards "$SHARDS" --limit "$LIMIT" 2>&1 | tee "$RUNNER_TEMP/guards.log"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
