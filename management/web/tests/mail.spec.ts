@@ -67,6 +67,7 @@ test("an administrator sets up email, and a person signs in with a code from it"
   await expectAccessible(own);
 
   await own.getByRole("button", { name: "Sign out" }).click();
+  await expect(own.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await signIn(own, { username: "mail-user", password: PASSWORD });
   await expect(own.getByText("Enter the code that was sent to your email address")).toBeVisible();
   await enterCode(own, sentCode());

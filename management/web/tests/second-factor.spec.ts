@@ -35,6 +35,7 @@ test("a person protects the own account with a second factor", async ({ page, re
   await expectAccessible(page);
 
   await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await signIn(page, { username, password: PASSWORD });
   await expect(page.getByRole("heading", { name: "Enter your code" })).toBeVisible();
   await expectAccessible(page);
@@ -45,6 +46,7 @@ test("a person protects the own account with a second factor", async ({ page, re
   await expect(page.getByRole("heading", { name: "My account" })).toBeVisible();
 
   await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await signIn(page, { username, password: PASSWORD });
   await enterCode(page, codes[0] ?? "");
   await expect(page.getByText("The second factor is on. 9 recovery codes are left.")).toBeVisible();
@@ -71,6 +73,7 @@ test("a person goes back from the code to the password", async ({ page, request 
   await signIn(page, { username, password: PASSWORD });
   await setUpFactor(page, PASSWORD);
   await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await signIn(page, { username, password: PASSWORD });
   await page.getByRole("button", { name: "Start again" }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
