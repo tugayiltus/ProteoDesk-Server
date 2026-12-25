@@ -1,0 +1,71 @@
+name: proteodesk-guards
+
+# Removes one guard at a time and checks that a test fails. Slow, so it runs at night and by hand.
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Guards per shard, 0 for all
+        type: number
+        default: 0
+  pull_request:
+    branches: [proteodesk/develop]
+    paths:
+      - tests/guards/**
+      - .github/workflows/proteodesk-guards.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+jobs:
+  guards:
+    name: ${{ matrix.suite }} ${{ matrix.shard }}/${{ matrix.shards }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        suite: [service]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shards: [9]
+        include:
+          - { suite: hbbs, shard: 1, shards: 1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ matrix.suite == 'hbbs' && 'target' || 'management/api/target' }}
+          key: guards-${{ matrix.suite }}-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles(matrix.suite == 'hbbs' && 'Cargo.lock' || 'management/api/Cargo.lock') }}
+      - env:
+          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+          LIMIT: ${{ inputs.limit || 3 }}
+        run: python3 tests/guards/run.py "$SUITE" --shard "$SHARD" --shards "$SHARDS" --limit "$LIMIT" 2>&1 | tee "$RUNNER_TEMP/guards.log"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guards-log-${{ matrix.suite }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/guards.log
