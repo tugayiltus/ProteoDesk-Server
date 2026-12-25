@@ -3,7 +3,7 @@
 # The test file for the mutants of a source file. The default is accounts.
 TESTS = {"client.rs": "client", "devices.rs": "client", "address_books.rs": "address_book", "groups.rs": "groups", "shared_books.rs": "shared_books", "device_proof.rs": "device_proof", "strategies.rs": "strategies"}
 
-# name: (file, original text, replacement)
+# name: (file, original text, replacement, and further pairs for a guard that stands in more than one place)
 MUTANTS = {
     "strategy: unknown option": ("strategies.rs", "None => false,", "None => true,"),
     "strategy: wrong switch value": ("strategies.rs", 'Some((_, Kind::Switch)) => SWITCH.contains(&value)', "Some((_, Kind::Switch)) => true"),
@@ -43,7 +43,7 @@ MUTANTS = {
     "expired session accepted": ("sessions.rs", " AND s.expires_at > now()", ""),
     "revoked session accepted": ("sessions.rs", " AND s.revoked_at IS NULL", ""),
     "client token accepted": ("sessions.rs", " AND s.kind = $2", " AND $2 <> ''"),
-    "disabled sign-in accepted": ("sessions.rs", "!matches || user.disabled_at.is_some()", "!matches"),
+    "disabled sign-in accepted": ("sessions.rs", "!matches || user.disabled_at.is_some()", "!matches", '"id = $2 AND disabled_at IS NULL AND password_hash', '"id = $2 AND password_hash'),
     "no CSRF check": ("sessions.rs", "Method::GET | Method::HEAD", "_"),
     "group: no admin check": ("sessions.rs", 'if !staff.user.is_admin {', 'if false {'),
     "no attempt limit": ("sessions.rs", "failures > MAX_FAILURES", "false"),
@@ -490,7 +490,7 @@ SAVED_MUTANTS = {
     "saved passwords: saving for a book while off": (SAVED, "    if !allowed(&mut transaction, true).await? {\n        return Err(NOT_ALLOWED);\n    }\n", ""),
     "saved passwords: text that cannot be stored": (SAVED, "if !storable(value) {", "if false {"),
     "saved passwords: empty value": (SAVED, "if password.is_empty() {", "if false {"),
-    "saved passwords: same value again": (SAVED, "== Some(password.as_bytes())", "== None"),
+    "saved passwords: same value again": (SAVED, "== Some(password.as_bytes())", "== Some(&[][..])"),
     "saved passwords: password in a personal book": (SAVED, "if name.is_some() { &sent.password } else { &sent.hash }", "sent.password.as_ref().map_or(&sent.hash, |_| &sent.password)"),
     "saved passwords: value in the audit log": (SAVED, "record(connection, actor, name.as_deref(), json!([device]), value.is_empty()).await?;",
                                               'let target = name.as_deref().unwrap_or(PERSONAL_BOOK);\n        let changes = json!({ "devices": name.as_deref().map(|_| [device]), "password": (!value.is_empty()).then_some(value) });\n        audit::record(connection, Event { actor, action: "address_book.password", scope: "address_books", target, changes }).await?;'),

@@ -35,6 +35,16 @@ MEANING = {
 }
 
 
+def without(suite: str, name: str, source: str) -> str | None:
+    """The source without this guard, or None when a text of the guard is not in it."""
+    _, *texts = MUTANTS[suite][name]
+    for old, new in zip(texts[::2], texts[1::2], strict=True):
+        if old not in source:
+            return None
+        source = source.replace(old, new)
+    return source
+
+
 def test_command(suite: str, names: list[str]) -> list[str]:
     """The tests that must catch these guards."""
     if suite == "hbbs":
@@ -90,15 +100,15 @@ def run_tests(command: list[str], copy: pathlib.Path, environment: dict[str, str
 
 def run(suite: str, name: str, copy: pathlib.Path, environment: dict[str, str]) -> str:
     """Remove one guard in the copy and tell what the tests made of it."""
-    file, old, new = MUTANTS[suite][name]
-    path = copy / "src" / file
+    path = copy / "src" / MUTANTS[suite][name][0]
     source = path.read_text()
-    if old not in source:
+    mutated = without(suite, name, source)
+    if mutated is None:
         print(f"{STALE:9} {name}", flush=True)
         return STALE
     started = time.monotonic()
     command = test_command(suite, [name])
-    path.write_text(source.replace(old, new))
+    path.write_text(mutated)
     try:
         build = subprocess.run([*command, "--no-run"], cwd=copy, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
         code, output = (None, build.stdout) if build.returncode else run_tests(command, copy, environment)
@@ -140,7 +150,7 @@ def main() -> int:
     if not names:
         parser.error("no such guard")
     if options.check:
-        stale = [name for name in names if MUTANTS[suite][name][1] not in (source / "src" / MUTANTS[suite][name][0]).read_text()]
+        stale = [name for name in names if without(suite, name, (source / "src" / MUTANTS[suite][name][0]).read_text()) is None]
         print(f"{len(names)} guards, {len(stale)} not in the source", *stale, sep="\n")
         return 1 if stale else 0
 
