@@ -2,6 +2,8 @@
 
 Run after lab.sh up, configure.sh and build-hbbs.sh: [PICTURES=folder] management.sh python3 saved_password.py
 A session counts only when text typed in the window of the controller creates a file on the target.
+A refusal counts only when the connection reached the target and the client then opens the session with the password
+that is typed in its window: without a connection there is no window that takes a password.
 The stock hbbs does not answer the key exchange of a client that is signed in, so the check needs the hbbs of this
 repository with admission, and a target that the account may connect to.
 """
@@ -37,7 +39,12 @@ class Client:
             return json.loads(reply.read() or b"{}")
 
 
-def connect(step: str, book: tuple[int, int]) -> bool:
+def arrivals() -> int:
+    """Connections that reached the target, with or without a login."""
+    return int(sh(TARGET, "cat /root/.local/share/logs/RustDesk/server/*.log | grep -c 'Connection opened from'") or 0)
+
+
+def open_device(step: str, book: tuple[int, int]) -> None:
     """Open the client without anything that it remembers, and open the device from the address book."""
     close(CONTROLLER)
     sh(CONTROLLER, "pkill -fx '(.*/)?rustdesk'; rm -rf /root/.config/rustdesk/peers /root/.config/rustdesk/RustDesk_ab; sleep 1")
@@ -51,7 +58,6 @@ def connect(step: str, book: tuple[int, int]) -> bool:
     click(book)
     window("sleep 2")
     picture(f"{step}-book")
-    before = logins()
     window(f"xdotool mousemove {TILE[0]} {TILE[1]} click --repeat 2 --delay 120 1")
     pressed = time.monotonic()
     shown = wait(lambda: bool(sh(CONTROLLER, SESSION_WINDOW)), SESSION_SECONDS)
@@ -59,8 +65,34 @@ def connect(step: str, book: tuple[int, int]) -> bool:
     print(f"note {step}: session window", f"after {time.monotonic() - pressed:.1f} s" if shown else "missing", windows, flush=True)
     time.sleep(max(0, pressed + SESSION_SECONDS - time.monotonic()))
     picture(f"{step}-session")
+
+
+def connect(step: str, book: tuple[int, int]) -> bool:
+    before = logins()
+    open_device(step, book)
     typed = types(CONTROLLER)
     picture(f"{step}-typed")
+    return typed and logins() > before
+
+
+def refused(step: str, book: tuple[int, int], retry: bool) -> bool:
+    """No login although the connection arrived, and a login as soon as the right password is typed in the window.
+
+    With retry the client first says that the password is wrong, and Return asks for another one.
+    """
+    arrived, before = arrivals(), logins()
+    open_device(step, book)
+    if arrivals() == arrived or logins() != before:
+        print(f"note {step}: connections {arrivals() - arrived}, logins {logins() - before}", flush=True)
+        return False
+    window(f"xdotool windowactivate $({SESSION_WINDOW} | head -1); sleep 1" + ("; xdotool key Return; sleep 2" if retry else ""))
+    picture(f"{step}-prompt")
+    write(PASSWORD)
+    picture(f"{step}-password")
+    window("xdotool key Return; sleep 3")
+    typed = types(CONTROLLER)
+    picture(f"{step}-typed")
+    print(f"note {step}: after the right password: logins {logins() - before}, typed {typed}", flush=True)
     return typed and logins() > before
 
 
@@ -90,14 +122,14 @@ def main() -> int:
     check("the password of the device goes before the one of the book", connect("device", SECOND_BOOK), reason())
 
     alice.call("PUT", f"/ab/peer/update/{shared}", {"id": target, "password": ""})
-    check("a wrong password of the book opens no session", not connect("wrong", SECOND_BOOK), reason())
+    check("the target refuses a wrong password of the book", refused("wrong", SECOND_BOOK, retry=True), reason())
     console.call("PUT", f"/address-books/{shared}/password", {"password": PASSWORD})
     check("the password of the book opens a device without its own", connect("book", SECOND_BOOK), reason())
 
     salt = sh(TARGET, "sed -n \"s/^salt = '\\(.*\\)'/\\1/p\" /root/.config/rustdesk/RustDesk.toml")
     known = base64.b64encode(hashlib.sha256((PASSWORD + salt).encode()).digest()).decode()
     alice.call("POST", f"/ab/peer/add/{personal}", {"id": target, "alias": "Target"})
-    check("without a saved password there is no session", not connect("none", FIRST_BOOK), reason())
+    check("without a saved password the target asks for one", refused("none", FIRST_BOOK, retry=False), reason())
     alice.call("PUT", f"/ab/peer/update/{personal}", {"id": target, "hash": known})
     check("the personal book opens the device", connect("personal", FIRST_BOOK), reason())
     close(CONTROLLER)
