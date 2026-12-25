@@ -5,6 +5,8 @@ mod common;
 mod factor;
 #[path = "common/keys.rs"]
 mod keys;
+#[path = "common/overlap.rs"]
+mod overlap;
 #[path = "common/provider.rs"]
 mod provider;
 #[path = "common/tls.rs"]
@@ -469,6 +471,23 @@ async fn too_many_open_sign_ins_are_refused(pool: PgPool) {
     let answers = starts.join_all().await;
     let refused = answers.iter().filter(|status| **status == StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(refused.count(), PARALLEL - 1, "{answers:?}");
+}
+
+#[sqlx::test]
+async fn a_start_counts_the_ones_before_it(pool: PgPool) {
+    let (root, _provider, _) = ready(&pool).await;
+    ask(&root, DEVICE).await;
+    let mut others = pool.begin().await.unwrap();
+    for query in [
+        "SELECT pg_advisory_xact_lock(hashtextextended('sign_in_flows ' || network, 0)) FROM sign_in_flows",
+        "INSERT INTO sign_in_flows (state_hash, provider_id, kind, network, nonce, verifier, expires_at) \
+         SELECT int4send(n), provider_id, 'console', network, '', '', expires_at FROM sign_in_flows, generate_series(1, 99) n",
+    ] {
+        sqlx::query(query).execute(&mut *others).await.unwrap();
+    }
+    let browser = browser(&root);
+    let start = browser.post("/oidc/start", json!({ "provider": NAME }));
+    assert_eq!(overlap::after(&pool, others, start).await.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[sqlx::test]
