@@ -80,6 +80,7 @@ jobs:
       PICTURES: ${{ github.workspace }}/management/tests/lab/target/results
     defaults:
       run:
+        shell: bash # Repeated, because these defaults replace the ones of the workflow.
         working-directory: management/tests/lab
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

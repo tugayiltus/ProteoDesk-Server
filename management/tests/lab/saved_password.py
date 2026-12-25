@@ -53,10 +53,13 @@ def connect(step: str, book: tuple[int, int]) -> bool:
     window(f"xdotool mousemove {TILE[0]} {TILE[1]} click --repeat 2 --delay 120 1")
     pressed = time.monotonic()
     shown = wait(lambda: bool(sh(CONTROLLER, SESSION_WINDOW)), SESSION_SECONDS)
-    print(f"note {step}: session window", f"after {time.monotonic() - pressed:.1f} s" if shown else "missing", flush=True)
+    windows = sh(CONTROLLER, f"for w in $({SESSION_WINDOW}); do DISPLAY=:1 xdotool getwindowname $w; done").splitlines()
+    print(f"note {step}: session window", f"after {time.monotonic() - pressed:.1f} s" if shown else "missing", windows, flush=True)
     time.sleep(max(0, pressed + SESSION_SECONDS - time.monotonic()))
     picture(f"{step}-session")
-    return types(CONTROLLER) and logins() > before
+    typed = types(CONTROLLER)
+    picture(f"{step}-typed")
+    return typed and logins() > before
 
 
 def main() -> int:

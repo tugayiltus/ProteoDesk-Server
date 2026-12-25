@@ -69,7 +69,7 @@ def main() -> int:
     try:
         subprocess.run([*third, "sh", "-c", "until rustdesk --option api-server http://api:21114 && [ -n \"$(rustdesk --get-id)\" ]; do sleep 1; done"], check=True, capture_output=True, timeout=60)
         ids = [rustdesk(machine, "--get-id")[1] for machine in (first, second, third)]
-        check("three machines have different IDs", len(set(ids)) == 3 and all(ids), "3 IDs")
+        check("three machines have different IDs", len(set(ids)) == 3 and all(ids), ids)
         before = console.devices()
         check("the machines are unknown at first", not set(ids) & set(before), len(before))
 

@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -196,6 +197,8 @@ def run(container: str, issuer: str) -> int:
     person.send("GET", back)
     person.service("POST", "/oidc/confirm", {"flow": person.service("GET", "/oidc/pending")[1].get("flow", "")})
     check("Keycloak opens a further session without the password, with the time of the first sign-in", (status, database(sign_ins)) == (302, "1"), status)
+    # Keycloak gives the time of a sign-in in whole seconds, so a second one needs a new second to be told apart.
+    time.sleep(1.1)
     end = person.sign_in(person.service("POST", "/oidc/start", {"fresh": "Keycloak"})[1]["url"])
     person.service("POST", "/oidc/confirm", {"flow": person.service("GET", "/oidc/pending")[1].get("flow", "")})
     check("Keycloak asks for the password again for a fresh sign-in", (end, database(sign_ins)) == ("/external/", "2"), end)
