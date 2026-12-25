@@ -17,7 +17,7 @@ import urllib.request
 
 from admission import CONTROLLER, PASSWORD, SEED, TARGET, close, hbbs, logins, sh, sign_in, types, wait
 from enroll import Console, check, failures, rustdesk
-from window import ADDRESS_BOOK, click, picture, window
+from window import ADDRESS_BOOK, click, picture, window, write
 
 BOOKS, FIRST_BOOK, SECOND_BOOK, TILE = (555, 420), (530, 520), (530, 560), (776, 450)
 SESSION_SECONDS = 8
