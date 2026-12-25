@@ -1,0 +1,21 @@
+# Replaces the stock hbbs of compose.yaml with the one built by build-hbbs.sh.
+# The two settings are passed on only when the calling shell has them, so the default is a server without admission.
+services:
+  hbbs:
+    volumes: ["./target/hbbs/hbbs:/usr/bin/hbbs:ro"]
+    environment:
+      PROTEODESK_ADMISSION_URL:
+      PROTEODESK_ADMISSION_SECRET:
+
+  # Answers every question with "allowed, but no file transfer", which the real service never does for a file
+  # transfer. This shows whether the device itself enforces the restriction.
+  lenient:
+    image: python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+    profiles: [lenient]
+    networks: [lab]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["python", "-u", "/lenient.py"]
+    volumes: ["./lenient.py:/lenient.py:ro"]

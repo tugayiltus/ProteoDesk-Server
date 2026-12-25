@@ -1,0 +1,92 @@
+"""Connect with a device password from an address book, in the window of the stock client.
+
+Run after lab.sh up and configure.sh: [PICTURES=folder] management.sh python3 saved_password.py
+A session counts only when text typed in the window of the controller creates a file on the target.
+"""
+import base64
+import hashlib
+import json
+import os
+import sys
+import time
+import urllib.request
+
+from admission import CONTROLLER, PASSWORD, SEED, TARGET, client_log, close, logins, sh, sign_in, types, wait
+from enroll import Console, check, failures, rustdesk
+from window import ADDRESS_BOOK, click, picture, window
+
+BOOKS, FIRST_BOOK, SECOND_BOOK, TILE = (555, 420), (530, 520), (530, 560), (776, 450)
+SESSION_SECONDS = 8
+SESSION_WINDOW = "DISPLAY=:1 xdotool search --onlyvisible --name 'Remote Desktop'"
+
+
+class Client:
+    """The client API with an account of its own, for what the other people of a book do."""
+
+    def __init__(self, name: str) -> None:
+        self.headers = {"Content-Type": "application/json"}
+        login = {"username": name, "password": SEED["users"][name]["password"], "id": "lab-other", "uuid": "bGFi"}
+        self.headers["Authorization"] = f"Bearer {self.call('POST', '/login', login)['access_token']}"
+
+    def call(self, method: str, path: str, body: object = None) -> dict:
+        data = json.dumps(body or {}).encode()
+        request = urllib.request.Request(f"{os.environ['API_URL']}/api{path}", data, self.headers, method=method)
+        with urllib.request.urlopen(request) as reply:
+            return json.loads(reply.read() or b"{}")
+
+
+def connect(step: str, book: tuple[int, int]) -> bool:
+    """Open the client without anything that it remembers, and open the device from the address book."""
+    close(CONTROLLER)
+    sh(CONTROLLER, "pkill -fx '(.*/)?rustdesk'; rm -rf /root/.config/rustdesk/peers /root/.config/rustdesk/RustDesk_ab; sleep 1")
+    sh(TARGET, "rm -f /tmp/typed")
+    window("nohup rustdesk >/tmp/gui.log 2>&1 & sleep 12")
+    click(ADDRESS_BOOK)
+    window("sleep 3")
+    picture(f"{step}-list")
+    click(BOOKS)
+    picture(f"{step}-books")
+    click(book)
+    window("sleep 2")
+    picture(f"{step}-book")
+    before = logins()
+    window(f"xdotool mousemove {TILE[0]} {TILE[1]} click --repeat 2 --delay 120 1")
+    pressed = time.monotonic()
+    shown = wait(lambda: bool(sh(CONTROLLER, SESSION_WINDOW)), SESSION_SECONDS)
+    print(f"note {step}: session window", f"after {time.monotonic() - pressed:.1f} s" if shown else "missing", flush=True)
+    time.sleep(max(0, pressed + SESSION_SECONDS - time.monotonic()))
+    picture(f"{step}-session")
+    return types(CONTROLLER) and logins() > before
+
+
+def main() -> int:
+    target = rustdesk(TARGET, "--get-id")[1].splitlines()[-1]
+    sign_in(CONTROLLER, "alice")
+    alice, console = Client("alice"), Console(os.environ["API_URL"])
+    shared = alice.call("POST", "/ab/shared/profiles?current=1&pageSize=100")["data"][0]["guid"]
+    personal = alice.call("POST", "/ab/personal")["guid"]
+    for book in (shared, personal):
+        # The target is then the only device, so its tile is the first one.
+        peers = alice.call("POST", f"/ab/peers?ab={book}&current=1&pageSize=100")["data"]
+        alice.call("DELETE", f"/ab/peer/{book}", [peer["id"] for peer in peers])
+
+    alice.call("POST", f"/ab/peer/add/{shared}", {"id": target, "alias": "Target", "password": PASSWORD})
+    check("the password of the device goes before the one of the book", connect("device", SECOND_BOOK), client_log(CONTROLLER)[-300:])
+
+    alice.call("PUT", f"/ab/peer/update/{shared}", {"id": target, "password": ""})
+    check("a wrong password of the book opens no session", not connect("wrong", SECOND_BOOK), "")
+    console.call("PUT", f"/address-books/{shared}/password", {"password": PASSWORD})
+    check("the password of the book opens a device without its own", connect("book", SECOND_BOOK), client_log(CONTROLLER)[-300:])
+
+    salt = sh(TARGET, "sed -n \"s/^salt = '\\(.*\\)'/\\1/p\" /root/.config/rustdesk/RustDesk.toml")
+    known = base64.b64encode(hashlib.sha256((PASSWORD + salt).encode()).digest()).decode()
+    alice.call("POST", f"/ab/peer/add/{personal}", {"id": target, "alias": "Target"})
+    check("without a saved password there is no session", not connect("none", FIRST_BOOK), "")
+    alice.call("PUT", f"/ab/peer/update/{personal}", {"id": target, "hash": known})
+    check("the personal book opens the device", connect("personal", FIRST_BOOK), client_log(CONTROLLER)[-300:])
+    close(CONTROLLER)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
