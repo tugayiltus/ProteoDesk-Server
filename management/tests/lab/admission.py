@@ -243,9 +243,12 @@ def main() -> int:
         try:
             key = rustdesk(CONTROLLER, "--option", "key")[1].splitlines()[-1]
             sh(OTHER, "until rustdesk --option api-server http://api:21114 && [ -n \"$(rustdesk --get-id)\" ]; do sleep 1; done")
-            sh(OTHER, f"rustdesk --option custom-rendezvous-server hbbs; rustdesk --option key '{key}'")
+            # The new client can drop an option while it starts, and with another key it never asks hbbs for a decision.
+            for name, value in (("custom-rendezvous-server", "hbbs"), ("key", key)):
+                sh(OTHER, f"for i in $(seq 20); do rustdesk --option {name} '{value}'; sleep 1; rustdesk --option {name} | grep -qxF '{value}' && break; done")
             sign_in(CONTROLLER, "bob")
             sign_in(OTHER, "carol")
+            check("together: the other person has the key of the server", rustdesk(OTHER, "--option", "key")[1].splitlines()[-1:] == [key], "")
             start(CONTROLLER, target)
             time.sleep(5)
             check("together: the owner has a session", types(CONTROLLER), path(CONTROLLER))
