@@ -133,10 +133,12 @@ impl UserGroup {
     }
 }
 
+/// User groups where administrator `$1` has one of the rights `$2`. NULL stands for a global administrator.
+pub const IN_SCOPE: &str = "($1 IS NULL OR g.id IN (SELECT user_group_id FROM admin_rights WHERE user_id = $1 AND name = ANY($2)))";
+
 /// Group administrators see the groups where they may see or manage members.
 pub async fn user_groups(staff: Staff, State(pool): State<PgPool>, page: Page) -> Result<Json<Value>, ApiError> {
-    const SCOPE: &str = "$1 IS NULL OR g.id IN (SELECT user_group_id FROM admin_rights WHERE user_id = $1 AND name = ANY($2))";
-    let total: i64 = sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM user_groups g WHERE {SCOPE}")))
+    let total: i64 = sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM user_groups g WHERE {IN_SCOPE}")))
         .bind(staff.limit())
         .bind(member_rights())
         .fetch_one(&pool)
@@ -144,7 +146,7 @@ pub async fn user_groups(staff: Staff, State(pool): State<PgPool>, page: Page) -
     let groups: Vec<UserGroup> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT g.*, (SELECT count(*) FROM user_group_members WHERE user_group_id = g.id) AS members, \
          $1 IS NULL OR EXISTS (SELECT FROM admin_rights WHERE user_id = $1 AND user_group_id = g.id AND name = $5) AS manageable \
-         FROM user_groups g WHERE {SCOPE} ORDER BY lower(g.name) LIMIT $3 OFFSET $4"
+         FROM user_groups g WHERE {IN_SCOPE} ORDER BY lower(g.name) LIMIT $3 OFFSET $4"
     )))
     .bind(staff.limit())
     .bind(member_rights())

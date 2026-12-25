@@ -53,7 +53,7 @@ function AddressBooks({ session }: { session: Session }) {
           {books.data?.items.map((book) => (
             <TableRow key={book.id}>
               <TableCell className="font-medium">{book.name}</TableCell>
-              <TableCell>{book.owner}</TableCell>
+              <TableCell>{book.owner ?? "Outside your groups"}</TableCell>
               <TableCell>{book.entries}</TableCell>
               <TableCell>{book.shares}</TableCell>
               <TableCell>
@@ -98,7 +98,7 @@ function BookDetails({ book, global }: { book: AddressBook; global: boolean }) {
         <TextForm
           label="User name of the owner"
           action="Change owner"
-          initial={book.owner}
+          initial={book.owner ?? ""}
           send={(owner) => api.changeAddressBook(book.id, { owner })}
           onSent={refresh}
         />
@@ -133,6 +133,7 @@ function Shares({ book, global }: { book: AddressBook; global: boolean }) {
   });
   const remove = useMutation({ mutationFn: (share: string) => api.removeShare(book.id, share), onSettled: refresh });
   const pending = change.isPending || remove.isPending;
+  const others = shares.data?.others ?? 0;
   return (
     <section aria-labelledby="shares" className="grid gap-2">
       <h2 id="shares" className="font-semibold">
@@ -173,6 +174,11 @@ function Shares({ book, global }: { book: AddressBook; global: boolean }) {
           );
         })}
       </ul>
+      {others > 0 && (
+        <p className="text-sm text-muted-foreground">
+          {others === 1 ? "1 more share is" : `${others} more shares are`} with accounts or groups that you may not see.
+        </p>
+      )}
       <Pager page={page} list={shares} noun="shares" onPage={setPage} />
       <TextForm
         label="User name to share with"
