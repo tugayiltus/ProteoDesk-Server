@@ -11,10 +11,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::accounts::User;
+use crate::accounts::{Factor, User};
 use crate::devices;
+use crate::directory::Access;
 use crate::http::{ApiError, Page};
-use crate::sessions::{self, Kind};
+use crate::mail::Mailer;
+use crate::providers;
+use crate::second_factor::Keys;
+use crate::sessions::{self, Elsewhere, Kind};
 
 /// Compared for equality by the client. Change it to make clients send their details again.
 const SYSINFO_VERSION: &str = "1";
@@ -34,7 +38,7 @@ impl FromRequestParts<PgPool> for Caller {
 
     async fn from_request_parts(parts: &mut Parts, pool: &PgPool) -> Result<Self, ApiError> {
         let token = bearer(&parts.headers).ok_or(sessions::SIGNED_OUT)?.to_owned();
-        let user = sessions::find_user(pool, &token, Kind::Client).await?;
+        let user = sessions::find_user(pool, &token).await?;
         Ok(Self { user, token })
     }
 }
@@ -63,16 +67,27 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientPage {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct DeviceInfo {
-    name: String,
-    os: String,
+pub struct DeviceInfo {
+    pub name: String,
+    pub os: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Login {
+    #[serde(rename = "type", default)]
+    step: String,
+    #[serde(default)]
     username: String,
+    #[serde(default)]
     password: String,
+    /// The reference of the further step, then its code: by email or of the app.
+    #[serde(default)]
+    secret: String,
+    #[serde(default)]
+    verification_code: String,
+    #[serde(default)]
+    tfa_code: String,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -81,22 +96,52 @@ struct Login {
     device_info: DeviceInfo,
 }
 
-fn view(user: &User) -> Value {
+/// How the client marks its second request, whatever the kind of the code is.
+const FURTHER_STEP: &str = "email_code";
+
+pub fn view(user: &User) -> Value {
     json!({ "name": user.username, "display_name": user.display_name, "status": 1, "is_admin": user.is_admin })
 }
 
-pub async fn login_options() -> Json<Value> {
-    Json(json!([]))
+/// The providers in the form that the client expects. It signs in with a password without asking.
+pub async fn login_options(State(pool): State<PgPool>) -> Result<Json<Vec<String>>, ApiError> {
+    let names = providers::names(&pool).await?;
+    Ok(Json(names.iter().map(|name| format!("oidc/{name}")).collect()))
 }
 
 /// The client sends JSON as text/plain, so the body is parsed whatever its type is.
-pub async fn login(State(pool): State<PgPool>, ConnectInfo(address): ConnectInfo<SocketAddr>, body: Bytes) -> Result<Json<Value>, ApiError> {
+pub async fn login(
+    State(pool): State<PgPool>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    keys: Keys,
+    mailer: Mailer,
+    access: Access,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
     let Ok(login) = serde_json::from_slice::<Login>(&body) else {
         return Err(sessions::refused());
     };
-    let user = sessions::check_password(&pool, address, &login.username, login.password).await?;
-    let mut transaction = pool.begin().await?;
-    let token = sessions::open(&mut transaction, &user, Kind::Client).await?;
+    let (mut transaction, user) = if login.step == FURTHER_STEP {
+        let code = if login.tfa_code.is_empty() {
+            &login.verification_code
+        } else {
+            &login.tfa_code
+        };
+        sessions::finish_step(&pool, &keys, Kind::Client.name(), &login.secret, code).await?
+    } else {
+        let user = sessions::check_password(&pool, &access, address, &login.username, login.password).await?;
+        if let Some(factor) = user.factor() {
+            let reference = sessions::begin_step(&pool, &mailer, &user, factor, Kind::Client.name()).await?;
+            let by = match factor {
+                Factor::App => "tfa_check",
+                Factor::Email => "email_check",
+            };
+            return Ok(Json(json!({ "type": "email_check", "tfa_type": by, "secret": reference, "user": view(&user) })));
+        }
+        sessions::refuse_without_factor(&pool, &user).await?;
+        (pool.begin().await?, user)
+    };
+    let token = sessions::open(&mut transaction, &user, Kind::Client, Elsewhere::default()).await?;
     devices::add(&mut transaction, &user, &login.id, &login.uuid, &login.device_info.name, &login.device_info.os).await?;
     transaction.commit().await?;
     Ok(Json(json!({ "type": "access_token", "access_token": token, "user": view(&user) })))

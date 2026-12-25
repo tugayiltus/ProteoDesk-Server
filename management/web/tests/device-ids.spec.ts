@@ -5,7 +5,7 @@ import type { APIRequestContext } from "@playwright/test";
 import { ADMIN, expect, expectAccessible, goTo, signIn, test } from "./console";
 
 // The address that with-service.sh gives the service.
-const PUBLIC_ADDRESS = "https://desk.example.test";
+const PUBLIC_ADDRESS = process.env.CONSOLE_URL ?? "";
 
 /** Sends a request that the device proves with its key, as the changed client does. */
 async function prove(request: APIRequestContext, id: string, key: KeyObject, purpose: string, data: object) {

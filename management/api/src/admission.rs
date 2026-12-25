@@ -17,7 +17,7 @@ use crate::control_roles;
 use crate::devices::{MAX_ID_BYTES, usable};
 use crate::http::{ApiError, Input};
 use crate::secrets;
-use crate::sessions::{self, Kind};
+use crate::sessions;
 
 const SIGN_IN: &str = "Sign in to your account to connect to this device.";
 /// One text for every other refusal, so nobody can find out which devices exist.
@@ -252,7 +252,7 @@ pub async fn admit(_: Service, State(pool): State<PgPool>, Input(question): Inpu
     if !usable(&question.target, MAX_ID_BYTES) {
         return Err(ApiError::BadRequest("The target is not valid"));
     }
-    let user = match sessions::find_user(&pool, &question.token, Kind::Client).await {
+    let user = match sessions::find_user(&pool, &question.token).await {
         Ok(user) => Some(user),
         Err(ApiError::Unauthorized(_)) => None,
         Err(error) => return Err(error),

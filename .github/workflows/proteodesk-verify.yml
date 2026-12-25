@@ -1,0 +1,97 @@
+name: proteodesk-verify
+
+on:
+  pull_request:
+    branches: [proteodesk/develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+jobs:
+  service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            management/api/target
+          key: service-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('management/api/Cargo.lock') }}
+      - run: management/tools/check.sh 2>&1 | tee "$RUNNER_TEMP/service.log"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: service-log
+          path: ${{ runner.temp }}/service.log
+
+  console:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: management/web/package-lock.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            management/api/target
+          key: console-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('management/api/Cargo.lock') }}
+      - run: management/tools/check-web.sh 2>&1 | tee "$RUNNER_TEMP/console.log"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: console-log
+          path: |
+            ${{ runner.temp }}/console.log
+            management/web/test-results
+
+  base:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: base-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked -p hbbs 2>&1 | tee "$RUNNER_TEMP/hbbs.log"
+      - run: cargo test --locked -p hbb_common --lib 2>&1 | tee "$RUNNER_TEMP/hbb_common.log"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: base-log
+          path: ${{ runner.temp }}/*.log

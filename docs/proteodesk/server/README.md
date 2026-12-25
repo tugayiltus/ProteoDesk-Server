@@ -88,6 +88,10 @@ Prerequisites: Rust 1.100 or newer, a C compiler, Docker and `curl`. Run all ste
 | `PROTEODESK_LISTEN` | Address and port of the API. Default `127.0.0.1:21114` |
 | `PROTEODESK_TRUSTED_PROXY` | IP address of your reverse proxy, as the API sees it. Set it only when a proxy is in front. The API then takes the client address from the last `X-Forwarded-For` entry of requests from that address |
 | `PROTEODESK_SERVICE_SECRET` | Lets the ID server ask who may connect. At least 32 characters. Without it, these questions are refused. See [connections](#let-the-server-decide-who-may-connect) |
+| `PROTEODESK_SECRETS_KEY_FILE` | File with the key that seals stored secrets. See [the key for secrets](#create-and-change-the-key-for-secrets) |
+| `PROTEODESK_MAIL_CA_FILE` | File with certificates in PEM format. The API trusts them for the mail server, in addition to those of the operating system. Only for your own certificate authority |
+| `PROTEODESK_PUBLIC_ADDRESS` | The `https://` address where people and clients reach the console and the API, for example `https://remote.example.com`. Enter the same text as **API server** in the clients. Sign-in with a provider needs it |
+| `PROTEODESK_PROVIDER_CA_FILE` | File with certificates in PEM format. The API then trusts only these for sign-in providers and the LDAP directory, and no longer those of the operating system. Only for your own certificate authority |
 | `PROTEODESK_MAX_BOOK_ENTRIES` | Most entries in one address book, personal ones included. A number above 0. Default: no limit |
 
 Without `PROTEODESK_TRUSTED_PROXY`, everyone behind the proxy shares one address for the sign-in limit. Never set it to an address that other people can send from.
@@ -101,6 +105,44 @@ The audit log holds who created, shared, renamed or deleted a shared address boo
 The audit log cannot be changed through the API. The database owner can still remove that protection, so limit who has the database password.
 
 The API deletes connections, file transfers and alarms after 180 days, once an hour while it runs. An administrator changes this time in the [console](../web/README.md#read-the-logs). It never deletes the log of administrators, so watch the size of the database.
+
+## Get back in as administrator
+
+Use this when no administrator can sign in any more, for example after a lost password. You need a shell on the server and the `DATABASE_URL` of the API. The API can keep running.
+
+1. Run `./target/release/proteodesk-management recover-admin admin`. Replace `admin` with the user name of a global administrator. It prints one code. Nothing has changed yet.
+2. Open `/invite` in the console within one hour. Enter the code and a new password.
+
+Expected result: **Your password is set**. All earlier sessions of this account have ended, its second factor is removed, and a disabled account is enabled again. The code works once, and a new code replaces the old one. The audit log shows both steps. API tokens of the account keep working. Revoke them in the console if someone else may know them.
+
+Anyone who can run this command can become an administrator. Limit who has a shell on the server and the database password.
+
+## Create and change the key for secrets
+
+Secrets that the API must read again are sealed in the database with a key from a file. The second factor of accounts and the sign-in providers need this key. Without the file nobody can set up a second factor and no provider can be added.
+
+Create the key. Only the account of the API may read the file:
+
+```sh
+(umask 077 && ./target/release/proteodesk-management secrets-key > secrets.key)
+export PROTEODESK_SECRETS_KEY_FILE="$PWD/secrets.key"
+```
+
+Back up this file, but not together with the database. Whoever has both can read the secrets. Without the key they are lost and have to be entered again.
+
+To change the key:
+
+1. Put a new key in the first line and keep the old one below it:
+
+   ```sh
+   (umask 077 && ./target/release/proteodesk-management secrets-key > new.key && cat secrets.key >> new.key && mv new.key secrets.key)
+   ```
+
+2. Restart the API, so that it uses the new key.
+3. Run `./target/release/proteodesk-management reseal-secrets`. It prints how many secrets it sealed again. If it stops, run it again.
+4. Delete the old line from the file and restart the API.
+
+The API does not start when a key is missing that the database still needs. The message names the missing key by a short ID, never the key itself.
 
 ## Let the server decide who may connect
 

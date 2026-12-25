@@ -1,6 +1,6 @@
 //! First administrator, invitations and account management.
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -14,15 +14,19 @@ use uuid::Uuid;
 use crate::audit::{self, Event, REDACTED};
 use crate::groups::{self, Right, member_rights};
 use crate::http::{ApiError, Input, Page};
+use crate::second_factor;
 use crate::secrets;
-use crate::sessions::Staff;
+use crate::sessions::{Admin, Staff};
 
 const SETUP_CODE_HOURS: i32 = 24;
 const INVITE_HOURS: i32 = 72;
+const RECOVERY_HOURS: i32 = 1;
 const MAX_NAME_CHARS: usize = 128;
 const MIN_PASSWORD_CHARS: usize = 12;
 const MAX_PASSWORD_BYTES: usize = 1024;
-const INVALID_CODE: ApiError = ApiError::Forbidden("The code is wrong, expired or already used");
+pub const INVALID_CODE: ApiError = ApiError::Forbidden("The code is wrong, expired or already used");
+const EXTERNAL: ApiError = ApiError::Conflict("This account signs in at a provider");
+pub const LAST_LOCAL_ADMIN: ApiError = ApiError::Conflict("One active global administrator must keep a password");
 const NAME_TAKEN: ApiError = ApiError::Conflict("This user name already exists");
 
 #[derive(FromRow)]
@@ -34,6 +38,41 @@ pub struct User {
     pub is_admin: bool,
     pub disabled_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
+    /// When the second factor was set up. Without one the password is enough.
+    pub totp_since: Option<OffsetDateTime>,
+    pub totp_step: i64,
+    /// The verified address.
+    pub email: Option<String>,
+    /// The provider where the account signs in, and its name for the person. Such an account has no password.
+    pub provider_id: Option<Uuid>,
+    pub subject: Option<String>,
+}
+
+/// Where the code of the further step comes from.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Factor {
+    App,
+    Email,
+}
+
+impl User {
+    /// The second factor that a sign-in asks for. The app comes before the email.
+    pub fn factor(&self) -> Option<Factor> {
+        if self.totp_since.is_some() {
+            Some(Factor::App)
+        } else {
+            self.email.as_ref().map(|_| Factor::Email)
+        }
+    }
+}
+
+impl Factor {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Email => "email",
+        }
+    }
 }
 
 /// The public form of an account. Never includes the password hash.
@@ -44,7 +83,9 @@ pub fn view(user: &User) -> Value {
         "display_name": user.display_name,
         "is_admin": user.is_admin,
         "disabled": user.disabled_at.is_some(),
-        "invited": user.password_hash.is_none(),
+        "invited": user.password_hash.is_none() && user.provider_id.is_none(),
+        "external": user.provider_id.is_some(),
+        "second_factor": user.factor().is_some(),
         "created_at": user.created_at.format(&Rfc3339).ok(),
     })
 }
@@ -96,6 +137,32 @@ pub async fn issue_setup_code(pool: &PgPool) -> anyhow::Result<String> {
     Ok(code)
 }
 
+/// Creates a code that gives an existing global administrator a new password. Only
+/// someone with a shell on the server can ask for it. Until it is used, nothing changes.
+pub async fn issue_recovery_code(pool: &PgPool, username: &str) -> anyhow::Result<String> {
+    let mut transaction = pool.begin().await?;
+    let user: Option<(Uuid, String)> = sqlx::query_as("SELECT id, username FROM users WHERE username = lower($1) AND is_admin FOR UPDATE")
+        .bind(username)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    let (id, username) = user.context("there is no global administrator with this user name")?;
+    let code = issue_code(&mut transaction, Some(id), RECOVERY_HOURS).await?;
+    sqlx::query("UPDATE one_time_codes SET recovery = true WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    let event = Event {
+        actor: None,
+        action: "user.recovery_code",
+        scope: "users",
+        target: &username,
+        changes: json!({ "recovery_code": REDACTED }),
+    };
+    audit::record_own(&mut transaction, event).await?;
+    transaction.commit().await?;
+    Ok(code)
+}
+
 async fn issue_code(connection: &mut PgConnection, user: Option<Uuid>, hours: i32) -> anyhow::Result<String> {
     let code = secrets::new_token()?;
     sqlx::query("DELETE FROM one_time_codes WHERE user_id IS NOT DISTINCT FROM $1")
@@ -114,7 +181,7 @@ async fn issue_code(connection: &mut PgConnection, user: Option<Uuid>, hours: i3
 /// Rejects a bad code before the expensive password hash. `use_code` decides.
 async fn check_code(pool: &PgPool, code: &str, for_setup: bool) -> Result<(), ApiError> {
     let valid: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM one_time_codes WHERE code_hash = $1 AND (user_id IS NULL) = $2 AND used_at IS NULL AND expires_at > now())",
+        "SELECT EXISTS (SELECT FROM one_time_codes WHERE code_hash = $1 AND (user_id IS NULL) = $2 AND provider_id IS NULL AND used_at IS NULL AND expires_at > now())",
     )
     .bind(secrets::digest(code))
     .bind(for_setup)
@@ -123,12 +190,12 @@ async fn check_code(pool: &PgPool, code: &str, for_setup: bool) -> Result<(), Ap
     if valid { Ok(()) } else { Err(INVALID_CODE) }
 }
 
-/// Uses up a code and returns the invited user, or `None` for a setup code.
+/// Uses up a code. Returns its user, or `None` for a setup code, and whether it is for recovery.
 /// The row lock lets only one of several parallel requests succeed.
-async fn use_code(connection: &mut PgConnection, code: &str, for_setup: bool) -> Result<Option<Uuid>, ApiError> {
-    sqlx::query_scalar(
+async fn use_code(connection: &mut PgConnection, code: &str, for_setup: bool) -> Result<(Option<Uuid>, bool), ApiError> {
+    sqlx::query_as(
         "UPDATE one_time_codes SET used_at = now() \
-         WHERE code_hash = $1 AND (user_id IS NULL) = $2 AND used_at IS NULL AND expires_at > now() RETURNING user_id",
+         WHERE code_hash = $1 AND (user_id IS NULL) = $2 AND provider_id IS NULL AND used_at IS NULL AND expires_at > now() RETURNING user_id, recovery",
     )
     .bind(secrets::digest(code))
     .bind(for_setup)
@@ -359,6 +426,9 @@ pub async fn invite_again(staff: Staff, State(pool): State<PgPool>, Path(id): Pa
     if user.password_hash.is_some() {
         return Err(ApiError::Conflict("This account already has a password"));
     }
+    if user.provider_id.is_some() {
+        return Err(EXTERNAL);
+    }
     // Whoever holds the code can become this account and use its devices and address books.
     let covered: bool = sqlx::query_scalar(
         "SELECT $1 IS NULL OR NOT EXISTS (SELECT FROM devices WHERE owner_id = $2) \
@@ -387,6 +457,65 @@ pub async fn invite_again(staff: Staff, State(pool): State<PgPool>, Path(id): Pa
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Binding {
+    provider_id: Uuid,
+}
+
+/// Invites the owner of an account to sign in at a provider from now on. Until then nothing changes.
+pub async fn invite_to_provider(admin: Admin, State(pool): State<PgPool>, Path(id): Path<Uuid>, Input(input): Input<Binding>) -> Result<Json<Value>, ApiError> {
+    let mut transaction = pool.begin().await?;
+    lock_admins(&mut transaction).await?;
+    let user = lock_user(&mut transaction, id).await?;
+    if user.provider_id.is_some() {
+        return Err(EXTERNAL);
+    }
+    if user.is_admin && !local_admin_left(&mut transaction, id).await? {
+        return Err(LAST_LOCAL_ADMIN);
+    }
+    let provider: String = sqlx::query_scalar("SELECT name FROM identity_providers WHERE id = $1 FOR KEY SHARE")
+        .bind(input.provider_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let code = issue_code(&mut transaction, Some(id), INVITE_HOURS).await?;
+    sqlx::query("UPDATE one_time_codes SET provider_id = $2 WHERE user_id = $1")
+        .bind(id)
+        .bind(input.provider_id)
+        .execute(&mut *transaction)
+        .await?;
+    let event = Event {
+        actor: admin.actor(),
+        action: "user.invite",
+        scope: "users",
+        target: &user.username,
+        changes: json!({ "provider": provider, "invite_code": REDACTED }),
+    };
+    audit::record(&mut transaction, event).await?;
+    transaction.commit().await?;
+    Ok(Json(json!({ "invite_code": code })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InviteCode {
+    code: String,
+}
+
+/// Where an invitation leads: to a provider, or to a new password.
+pub async fn look_at_invite(State(pool): State<PgPool>, Input(input): Input<InviteCode>) -> Result<Json<Value>, ApiError> {
+    let (provider, directory): (Option<String>, bool) = sqlx::query_as(
+        "SELECT p.name, p.id IS NOT NULL AND p.issuer IS NULL FROM one_time_codes c LEFT JOIN identity_providers p ON p.id = c.provider_id \
+         WHERE c.code_hash = $1 AND c.user_id IS NOT NULL AND c.used_at IS NULL AND c.expires_at > now()",
+    )
+    .bind(secrets::digest(&input.code))
+    .fetch_optional(&pool)
+    .await?
+    .ok_or(INVALID_CODE)?;
+    Ok(Json(json!({ "provider": provider, "directory": directory })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Invite {
     code: String,
     password: String,
@@ -398,16 +527,24 @@ pub async fn accept_invite(State(pool): State<PgPool>, Input(input): Input<Invit
     let hash = secrets::hash_password(password).await?;
 
     let mut transaction = pool.begin().await?;
-    let id = use_code(&mut transaction, &input.code, false).await?;
-    let user: User = sqlx::query_as("UPDATE users SET password_hash = $2 WHERE id = $1 AND password_hash IS NULL AND disabled_at IS NULL RETURNING *")
-        .bind(id)
-        .bind(hash)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(INVALID_CODE)?;
+    let (id, recovery) = use_code(&mut transaction, &input.code, false).await?;
+    let user: User = sqlx::query_as(
+        "UPDATE users SET password_hash = $2, disabled_at = NULL, provider_id = NULL, subject = NULL, absent_since = NULL \
+         WHERE id = $1 AND ($3 OR password_hash IS NULL AND provider_id IS NULL AND disabled_at IS NULL) RETURNING *",
+    )
+    .bind(id)
+    .bind(hash)
+    .bind(recovery)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or(INVALID_CODE)?;
+    if recovery {
+        second_factor::clear(&mut transaction, user.id).await?;
+        revoke_sessions(&mut transaction, user.id, None).await?;
+    }
     let event = Event {
         actor: Some((user.id, &user.username)),
-        action: "user.activate",
+        action: if recovery { "user.recover" } else { "user.activate" },
         scope: "users",
         target: &user.username,
         changes: json!({ "password": REDACTED }),
@@ -415,6 +552,14 @@ pub async fn accept_invite(State(pool): State<PgPool>, Input(input): Input<Invit
     audit::record(&mut transaction, event).await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Locks all global administrators in one order, so two of them cannot disable each other.
+pub async fn lock_admins(connection: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SELECT id FROM users WHERE is_admin ORDER BY id FOR UPDATE")
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 /// Every change to an account, its groups or its rights takes this lock first.
@@ -426,6 +571,14 @@ pub async fn lock_user(connection: &mut PgConnection, id: Uuid) -> Result<User, 
         .ok_or(ApiError::NotFound)
 }
 
+/// Whether another global administrator can sign in without any provider. The caller has locked the administrators.
+pub async fn local_admin_left(connection: &mut PgConnection, without: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT FROM users WHERE is_admin AND disabled_at IS NULL AND password_hash IS NOT NULL AND id <> $1)")
+        .bind(without)
+        .fetch_one(connection)
+        .await
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserChange {
@@ -435,10 +588,7 @@ pub struct UserChange {
 
 pub async fn update(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uuid>, Input(input): Input<UserChange>) -> Result<Json<Value>, ApiError> {
     let mut transaction = pool.begin().await?;
-    // All administrators are locked in one order, so two of them cannot disable each other.
-    sqlx::query("SELECT id FROM users WHERE is_admin ORDER BY id FOR UPDATE")
-        .execute(&mut *transaction)
-        .await?;
+    lock_admins(&mut transaction).await?;
     let before = lock_managed(&mut transaction, &staff, id).await?;
     let display_name = input.display_name.as_deref().map_or(Ok(before.display_name.as_str()), valid_display_name)?;
     let was_disabled = before.disabled_at.is_some();
@@ -459,13 +609,10 @@ pub async fn update(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uui
         changes.insert("disabled".into(), json!({ "from": was_disabled, "to": disabled }));
     }
     if disabled && !was_disabled {
-        let admin_left: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM users WHERE is_admin AND disabled_at IS NULL)")
-            .fetch_one(&mut *transaction)
-            .await?;
-        if !admin_left {
-            return Err(ApiError::Conflict("The last active administrator cannot be disabled"));
+        if !local_admin_left(&mut transaction, id).await? {
+            return Err(ApiError::Conflict("The last active administrator with a password cannot be disabled"));
         }
-        revoke_sessions(&mut transaction, id).await?;
+        revoke_sessions(&mut transaction, id, None).await?;
     }
     if !changes.is_empty() {
         let event = Event {
@@ -485,7 +632,7 @@ pub async fn update(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uui
 pub async fn end_sessions(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     let user = lock_managed(&mut transaction, &staff, id).await?;
-    let ended = revoke_sessions(&mut transaction, id).await?;
+    let ended = revoke_sessions(&mut transaction, id, None).await?;
     let event = Event {
         actor: staff.actor(),
         action: "user.sign_out",
@@ -498,9 +645,14 @@ pub async fn end_sessions(staff: Staff, State(pool): State<PgPool>, Path(id): Pa
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn revoke_sessions(connection: &mut PgConnection, user: Uuid) -> sqlx::Result<u64> {
-    let result = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+/// Ends the sessions of an account, and sign-ins that still wait for a code or a confirmation. The session with the hash `keep` stays.
+pub async fn revoke_sessions(connection: &mut PgConnection, user: Uuid, keep: Option<&[u8]>) -> sqlx::Result<u64> {
+    for statement in ["DELETE FROM sign_in_steps WHERE user_id = $1", "DELETE FROM sign_in_flows WHERE user_id = $1"] {
+        sqlx::query(statement).bind(user).execute(&mut *connection).await?;
+    }
+    let result = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL AND token_hash IS DISTINCT FROM $2")
         .bind(user)
+        .bind(keep)
         .execute(connection)
         .await?;
     Ok(result.rows_affected())

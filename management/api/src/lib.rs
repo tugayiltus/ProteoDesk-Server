@@ -11,21 +11,29 @@ mod control_roles;
 mod device_ids;
 mod device_proof;
 mod devices;
+pub mod directory;
 mod disconnects;
 mod enrollment;
 mod events;
 mod groups;
 mod http;
 mod logs;
+mod mail;
 mod notes;
+mod openid;
+mod providers;
 pub mod retention;
+mod second_factor;
 mod secrets;
 mod sessions;
 mod shared_books;
 mod strategies;
+pub mod totp;
 mod updates;
+pub mod vault;
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -47,11 +55,35 @@ pub fn router(pool: PgPool) -> Router {
         .route("/health", get(health))
         .route("/setup", get(accounts::setup_status).post(accounts::set_up))
         .route("/invites/accept", post(accounts::accept_invite))
+        .route("/invites/look", post(accounts::look_at_invite))
+        .route("/providers", get(providers::list).post(providers::create))
+        .route("/providers/{id}", put(providers::update).delete(providers::remove))
+        .route("/directory", get(directory::show).put(directory::save).delete(directory::remove))
+        .route("/invites/directory", post(directory::accept_invite))
+        .route("/oidc", get(openid::names))
+        .route("/oidc/start", post(openid::start))
+        .route("/oidc/callback", get(openid::come_back))
+        .route("/oidc/pending", get(openid::pending).delete(openid::cancel))
+        .route("/oidc/confirm", post(openid::confirm))
         .route("/session", get(sessions::current).post(sessions::sign_in).delete(sessions::sign_out))
+        .route("/session/code", post(sessions::finish_sign_in))
+        .route("/me", get(second_factor::show))
+        .route("/me/second-factor", post(second_factor::start).delete(second_factor::remove))
+        .route("/me/second-factor/confirm", post(second_factor::confirm))
+        .route("/me/email", post(second_factor::ask_email).delete(second_factor::remove_email))
+        .route("/me/email/confirm", post(second_factor::confirm_email))
+        .route("/mail", get(mail::show).put(mail::save))
+        .route("/mail/test", post(mail::test))
+        .route("/me/recovery-codes", post(second_factor::replace_recovery_codes))
+        .route("/me/sessions", get(second_factor::own_sessions))
+        .route("/me/sessions/{id}", delete(second_factor::end_own_session))
+        .route("/sign-in-settings", get(second_factor::settings).put(second_factor::set_settings))
         .route("/users", get(accounts::list).post(accounts::create))
         .route("/users/{id}", patch(accounts::update))
         .route("/users/{id}/invite", post(accounts::invite_again))
+        .route("/users/{id}/provider", post(accounts::invite_to_provider))
         .route("/users/{id}/sessions", delete(accounts::end_sessions))
+        .route("/users/{id}/second-factor", delete(second_factor::reset))
         .route("/user-groups", get(groups::user_groups).post(groups::create_user_group))
         .route("/user-groups/{id}", patch(groups::update_user_group).delete(groups::delete_user_group))
         .route("/user-groups/{id}/members", get(groups::members))
@@ -110,6 +142,8 @@ pub fn router(pool: PgPool) -> Router {
     let client = Router::new()
         .route("/login-options", get(client::login_options))
         .route("/login", post(client::login))
+        .route("/oidc/auth", post(openid::ask))
+        .route("/oidc/auth-query", get(openid::poll))
         .route("/currentUser", post(client::current_user))
         .route("/logout", post(client::logout))
         .route("/users", get(client::users))
@@ -151,6 +185,11 @@ pub fn limit_books(router: Router, entries: u32) -> Router {
     router.layer(Extension(address_books::EntryLimit(entries)))
 }
 
+/// Lets the service keep secrets that it must read again (ADR-0016).
+pub fn keep_secrets(router: Router, keyring: Arc<vault::Keyring>) -> Router {
+    router.layer(Extension(keyring))
+}
+
 /// Answers hbbs, which proves itself with this secret. Without it `/internal` does not exist.
 pub fn accept_service(router: Router, secret: &str) -> anyhow::Result<Router> {
     anyhow::ensure!(
@@ -158,6 +197,16 @@ pub fn accept_service(router: Router, secret: &str) -> anyhow::Result<Router> {
         "the service secret needs at least {MIN_SECRET_BYTES} characters"
     );
     Ok(router.layer(Extension(admission::ServiceSecret(secrets::digest(secret)))))
+}
+
+/// Trusts this certificate for the mail server, besides those that the operating system trusts.
+pub fn trust_mail_server(router: Router, pem: &str) -> anyhow::Result<Router> {
+    Ok(router.layer(Extension(mail::Authority::from_pem(pem)?)))
+}
+
+/// Trusts only these certificates for identity providers, instead of those that the operating system trusts.
+pub fn trust_providers(router: Router, pem: &str) -> anyhow::Result<Router> {
+    Ok(router.layer(Extension(providers::Authority::from_pem(pem)?)))
 }
 
 /// Lets devices prove their key to the service at this address (ADR-0010). It must be the text that

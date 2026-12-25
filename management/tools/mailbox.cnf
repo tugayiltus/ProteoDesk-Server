@@ -1,0 +1,11 @@
+# The certificate of the test mail server.
+[req]
+distinguished_name = name
+x509_extensions = ext
+prompt = no
+[name]
+CN = localhost
+[ext]
+subjectAltName = DNS:localhost
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth

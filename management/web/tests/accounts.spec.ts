@@ -60,12 +60,13 @@ test("an administrator invites, disables and enables an account", async ({ page,
   await expect(other.getByRole("heading", { name: "Accept your invite" })).toBeVisible();
   await expectAccessible(other);
   await other.getByLabel("Invite code").fill(code);
+  await other.getByRole("button", { name: "Continue" }).click();
   await other.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await other.getByLabel("Repeat password").fill(PASSWORD);
   await other.getByRole("button", { name: "Set password" }).click();
   await expect(other.getByRole("heading", { name: "Your password is set" })).toBeVisible();
   await signIn(other, { username, password: PASSWORD });
-  await expect(other.getByRole("main").getByRole("alert")).toHaveText("This account is not an administrator");
+  await expect(other.getByRole("heading", { name: "My account" })).toBeVisible();
   await other.close();
 
   await page.reload();
@@ -93,6 +94,7 @@ test("an administrator whose sessions are ended has to sign in again", async ({ 
   const other = await (await browser.newContext()).newPage();
   await other.goto("/invite/");
   await other.getByLabel("Invite code").fill(code);
+  await other.getByRole("button", { name: "Continue" }).click();
   await other.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await other.getByLabel("Repeat password").fill(PASSWORD);
   await other.getByRole("button", { name: "Set password" }).click();

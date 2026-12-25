@@ -202,7 +202,10 @@ async fn a_token_does_nothing_outside_its_scope(pool: PgPool) {
 async fn a_token_ends_by_time_by_revocation_and_with_its_account(pool: PgPool) {
     let root = admin(&pool).await;
     let (expired, first) = token(&root, &ALL).await;
-    sqlx::query("UPDATE api_tokens SET expires_at = now()").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE api_tokens SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let (revoked, second) = token(&root, &ALL).await;
     for name in ["pc-1", "pc-2"] {
         assert_eq!(enroll(&root, &second, machine(name)).await, "OK", "two machines share one token");

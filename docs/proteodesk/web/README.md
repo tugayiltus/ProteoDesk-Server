@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Audience | Web administrators |
-| Status | First version: setup, sign-in, accounts, groups, devices, control roles, strategies, device IDs, connections, logs, update policies, address books and API tokens. There is no release yet |
+| Status | First version: setup, sign-in, second factor, accounts, groups, devices, control roles, strategies, device IDs, connections, logs, update policies, address books and API tokens. There is no release yet |
 | Tested | Chromium and WebKit on macOS arm64, with the console from the [server guide](../server/README.md#run-the-console-for-a-test) |
 | Not tested | Firefox, Microsoft Edge, mobile browsers |
 | Last verified | 2026-12-24 |
@@ -22,9 +22,136 @@ Expected result: the **Accounts** page opens and shows your account. The code wo
 
 ## Sign in and out
 
-Open the console address, enter your user name and password and select **Sign in**. Only administrators and group administrators can use the console. To leave, select **Sign out**.
+Open the console address, enter your user name and password and select **Sign in**. If your account has a second factor, the console then asks for a code. Administrators see the pages for their work. Everyone else sees only **My account**. To leave, select **Sign out**.
 
 After 10 failed attempts for one user name from one address, wait up to 15 minutes.
+
+## Protect your account with a second factor
+
+You need an authenticator app that supports time-based codes (TOTP) with six digits. The server operator must have [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets).
+
+1. Open **My account** and select **Set up**.
+2. Enter your password and select **Continue**.
+3. Scan the picture with the app, or type the **Key** into it.
+4. Enter the **Code** that the app shows and select **Turn on**.
+5. Keep the ten recovery codes in a safe place. They are not shown again.
+
+Expected result: **The second factor is on**. Your other sessions have ended. From now on the console and the RustDesk client ask for a code after the password. Each code works once.
+
+Without the app, enter a recovery code in the console. Recovery codes do not work in the client. **New recovery codes** replaces all old ones, and **Remove** turns the second factor off. Both need your password.
+
+### Without an app: a code by email
+
+An authenticator app is safer. This way needs [email to be set up](#set-up-email).
+
+1. Open **My account** and select **Add address**.
+2. Enter your email address and your password and select **Send code**.
+3. Enter the **Code** from the message within 5 minutes and select **Confirm**.
+
+Expected result: **The second factor is on** with your address. Your other sessions have ended. From now on every sign-in in the console and in the RustDesk client sends a new code to this address. A code works once, for 5 minutes, and takes five tries. There are at most 10 messages in 15 minutes.
+
+If you set up an app later, only the app counts. **Remove address** turns the code by email off.
+
+### Your sessions
+
+**Sessions** on the same page lists where you are signed in. **End** closes one of these sessions.
+
+## Require a second factor
+
+Global administrators only.
+
+1. Set up your own second factor first.
+2. Open **Accounts** and choose under **Accounts that need a second factor**: **Nobody**, **Administrators** or **Everyone**.
+
+The change works at once. Sessions that were opened without a second factor end for the accounts that need one. These people sign in to the console and set it up under **My account**. Until then the client refuses their sign-in.
+
+If someone lost the app and the recovery codes, or cannot read the email address any more, select **Reset second factor** next to the account. This removes the app and the address. All its sessions end, and the password alone is enough again. Make sure first that the request really comes from that person.
+
+## Set up email
+
+Global administrators only. The service sends codes for the sign-in through your mail server. The connection must be encrypted, and the certificate of the mail server must be valid for its name.
+
+1. Open **Email** and enter the **Mail server**, the **Port** and the **Encryption**. Port 465 is usual for **TLS from the start**, port 587 for **STARTTLS**.
+2. Enter the **User name** and the **Password** if the mail server needs a sign-in. The server operator must have [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets).
+3. Enter the **Sender** address and select **Save**.
+4. Enter your own address under **Send a test message to** and select **Send**.
+
+Expected result: **The message was sent**, and it arrives. The password is never shown again. If you change the server, the port or the user name, enter it again.
+
+While the mail server does not work, people who use a code by email cannot sign in. Keep an authenticator app for at least one administrator.
+
+| Message | What to do |
+| --- | --- |
+| The mail server cannot be reached | Check the name, the port and the firewall |
+| The mail server did not answer in time | Check the port and the encryption. The service stops after 15 seconds |
+| The mail server has no valid certificate for this name | Enter the name that is in the certificate. For your own certificate authority see [the settings of the service](../server/README.md#run-the-management-api-for-a-test) |
+| The mail server does not offer the encryption that is needed | Choose the other **Encryption**, or turn on encryption at the mail server |
+
+## Let people sign in with their company account
+
+Global administrators only. People can sign in with an account at an OpenID Connect provider. This was tested with Keycloak 26.8. Microsoft Entra ID uses the same standard, but was not tested with a real tenant.
+
+The server operator must first have set the [public address](../server/README.md#run-the-management-api-for-a-test) and [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets).
+
+1. Open **Sign-in providers**. The page shows the redirect address of this service.
+2. At the provider, register a confidential client (a "web" application) with exactly this redirect address. Note its client ID and secret.
+3. Select **Add provider**. Enter a **Name**, which people see on the button, and the **Issuer**, the **Client ID** and the **Client secret** from the provider. The issuer must be the exact text that the provider uses for itself.
+4. Choose who gets an account:
+   - Without **Create an account at the first sign-in**, only people whom you invite can sign in.
+   - With it, everyone whom the provider lets in gets an ordinary account. Limit at the provider who may use this service.
+5. Select **The provider already checks a second factor** only if the provider really asks everyone for one. Otherwise accounts that need a second factor also need the one of this service.
+6. If you want, connect **Groups** of the provider to user groups. At each sign-in the membership in these user groups follows the provider. The provider must send the names in the claim `groups`. A group never makes someone an administrator.
+7. Select **Save**.
+
+Expected result: the sign-in page shows a button for the provider, and the RustDesk client shows **Continue with** and its name.
+
+For Entra ID, let the application send only the groups that are assigned to it. Entra ID sends the object ID of a group in place of its name, and leaves out the list when a person is in too many groups. Without the list, the person loses the connected user groups at the next sign-in.
+
+**Move an existing account to the provider:** select **Invite to** and the name of the provider next to the account, and send the code as for a new account. When the person uses it, the password of the account stops working. The last administrator who can sign in with a password keeps it.
+
+**To change their second factor here,** people of a provider must have signed in there in the last ten minutes. Otherwise the page shows **Sign in again with** and the name of the provider, which then asks for the password again. The provider must send the time of the sign-in in the claim `auth_time`. Keycloak does so. For Entra ID, add `auth_time` as an optional claim of the ID token. Without it, these changes stay refused.
+
+**If the provider is down,** only its accounts cannot sign in. Keep one administrator with a password for this case. A person who is removed at the provider keeps an open session for at most 12 hours. Disable the account here to end it at once.
+
+**If you delete a provider,** the sessions of its accounts end. The accounts stay, and each one needs a new invite.
+
+### Sign in on a device with the provider
+
+1. In the RustDesk client open the sign-in window and select **Continue with** and the name of the provider. The browser opens.
+2. Sign in at the provider. The page **Confirm your sign-in** then shows the name, the ID and the network address of the device.
+3. Compare the ID with the one in the client. Select **Sign in this device** only if you started this yourself. If someone sent you the address, select **Cancel**.
+
+Expected result: **You are signed in**, and the client shows your address book. The session lasts 12 hours.
+
+## Let people sign in with their password of an LDAP directory
+
+Global administrators only. People sign in with the same user name and password as at your LDAP directory, on the console and in the RustDesk client. This was tested with OpenLDAP 2.4. The settings for Active Directory were only tested with a substitute that has the same attributes, not with a real domain.
+
+The server operator must first have [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets). If your directory has a certificate of your own authority, they must also set [`PROTEODESK_PROVIDER_CA_FILE`](../server/README.md#run-the-management-api-for-a-test).
+
+1. In the directory, create a search account that can only read. The service uses it to find people and their groups.
+2. Open **Sign-in providers**. Under **Directory** select **Add directory**.
+3. Enter a **Name** and the **Address**. `ldaps://` encrypts from the start, and `ldap://` turns on encryption with StartTLS. The service never sends a password without encryption, and it checks the certificate. Use a host name, not an IPv6 address.
+4. Enter the full name of the **Search account** and its password, and the **Base** where the search for people starts.
+5. For Active Directory leave the other fields as they are. For OpenLDAP enter:
+   - **Filter for people**: `(objectClass=inetOrgPerson)`
+   - **Attribute of the user name**: `uid`
+   - **Attribute of the ID**: **entryUUID**
+6. Choose with **Create an account at the first sign-in** whether everyone who matches the filter gets an ordinary account. Without it, only people whom you invite can sign in.
+7. If you want, connect **Groups** of the directory to user groups, by their full names. A group must list its members in `member` or `uniqueMember`. Members of a group inside the group do not count, and neither do `posixGroup` groups. A group never makes someone an administrator.
+8. Select **Save**. The service signs in to the directory with the search account first, and saves only when that works.
+
+Expected result: people sign in on the usual page with the user name and password of the directory.
+
+The service looks at the directory every 15 minutes. Someone who is gone, is disabled or expired in Active Directory or no longer matches the filter loses every session, and the API tokens stop working. The connected user groups of everyone else are brought up to date.
+
+**Before you change the base or the filter,** make sure that it still finds everyone. Whoever it does not find loses the open sessions at the next check.
+
+**Move an existing account to the directory:** select **Invite to** and the name of the directory next to the account, and send the code. The person enters it, then the user name and password of the directory. From then on the old password does not work. The last administrator who can sign in with a password keeps it.
+
+**If the directory is down,** or the service cannot read a connected group or, in Active Directory, `userAccountControl`, only its accounts cannot sign in, and open sessions go on for at most 24 hours. Keep one administrator with a password for this case.
+
+**If you delete the directory,** the sessions of its accounts end. The accounts stay, and each one needs a new invite.
 
 ## Add an account
 
@@ -244,8 +371,11 @@ To use a token, see the [client deployment guide](../../../../client/docs/proteo
 |---|---|
 | You are back on the sign-in page | Your session ended. Sign in again |
 | Setup code refused | It was used, replaced or is older than 24 hours. Ask the server operator for a new one |
+| No administrator can sign in | The server operator can [create a recovery code](../server/README.md#get-back-in-as-administrator) |
+| **Another account already has your user name** | An administrator selects **Invite to** and the name of the provider next to the existing account. Make sure first that both belong to the same person |
+| **The provider cannot be reached** | The provider is down, its issuer is wrong, or its certificate is not trusted. The log of the API shows the cause |
 | A token stopped working | Look at its status under **API tokens**. An expired or revoked token cannot be used again. Add a new one |
 
 ## Not available yet
 
-MFA, update sources, approvals of versions and the progress of installations have no page yet.
+Update sources, approvals of versions and the progress of installations have no page yet.

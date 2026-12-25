@@ -10,7 +10,89 @@ const USER = z.object({
   is_admin: z.boolean(),
   disabled: z.boolean(),
   invited: z.boolean(),
+  second_factor: z.boolean(),
+  /** Whether it signs in at a provider and has no password. */
+  external: z.boolean(),
 });
+const ACCOUNT = USER.extend({
+  /** The provider where this account signs in, or nothing for an account with a password. */
+  provider: z.string().nullable(),
+  recovery_codes: z.number(),
+  /** Whether the sign-in rules ask this account for a second factor. */
+  required: z.boolean(),
+  /** Whether the service has the key that it needs to store a second factor. */
+  available: z.boolean(),
+  /** Whether an authenticator app is set up. It comes before the email. */
+  app: z.boolean(),
+  /** The verified address for codes. */
+  email: z.string().nullable(),
+  /** Whether the service can send email. */
+  mail: z.boolean(),
+});
+/** How the connection to the mail server is encrypted, in the words of the API and of the console. */
+export const SECURITY = { tls: "TLS from the start", starttls: "STARTTLS" } as const;
+const MAIL_SETTINGS = z.object({
+  host: z.string(),
+  port: z.number(),
+  security: z.enum(["tls", "starttls"]),
+  username: z.string().nullable(),
+  sender: z.string(),
+});
+const PROVIDER_SETTINGS = z.object({
+  name: z.string(),
+  issuer: z.string(),
+  client_id: z.string(),
+  /** Accounts appear at the first sign-in, not only by invitation. */
+  sign_up: z.boolean(),
+  checks_factor: z.boolean(),
+  groups: z.array(z.object({ name: z.string(), user_group_id: z.string() })),
+});
+const PROVIDER = PROVIDER_SETTINGS.extend({ id: z.string(), accounts: z.number() });
+const PROVIDERS = z.object({
+  /** The address that the provider has to know. It is missing without a public address. */
+  callback: z.string().nullable(),
+  /** Whether the service has the key that it needs to store a secret. */
+  ready: z.boolean(),
+  items: z.array(PROVIDER),
+});
+const DIRECTORY_SETTINGS = z.object({
+  name: z.string(),
+  url: z.string(),
+  search_account: z.string(),
+  base: z.string(),
+  people: z.string(),
+  login_attribute: z.string(),
+  id_attribute: z.enum(["objectGUID", "entryUUID"]),
+  sign_up: z.boolean(),
+  groups: PROVIDER_SETTINGS.shape.groups,
+});
+const DIRECTORY = z.object({
+  ready: z.boolean(),
+  directory: DIRECTORY_SETTINGS.extend({ id: z.string(), accounts: z.number(), answered_at: z.string() }).nullable(),
+});
+/** A sign-in that came back from a provider and waits for the person. */
+const PENDING_SIGN_IN = z.object({
+  /** Goes back with the confirmation, so that it counts only for what this page shows. */
+  flow: z.string(),
+  provider: z.string(),
+  username: z.string(),
+  /** The device with the app that waits, or nothing when this browser signs in to the console. */
+  device: z.object({ id: z.string(), name: z.string(), address: z.string() }).nullable(),
+  /** Whether the account gives up its password for the provider. */
+  binds: z.boolean(),
+  by: z.enum(["app", "email"]).nullable(),
+});
+const RECOVERY_CODES = z.object({ recovery_codes: z.array(z.string()) });
+const OWN_SESSION = z.object({
+  id: z.string(),
+  kind: z.enum(["console", "client"]),
+  created_at: z.string(),
+  expires_at: z.string(),
+  current: z.boolean(),
+});
+/** Which accounts need a second factor, in the words of the API and of the console. */
+export const NEEDED = { nobody: "Nobody", administrators: "Administrators", everyone: "Everyone" } as const;
+const SIGN_IN_SETTINGS = z.object({ second_factor: z.enum(["nobody", "administrators", "everyone"]) });
 /** What a group administrator may do in a user group, in the words of the API and of the console. */
 export const RIGHTS = {
   view_members: "See members",
@@ -25,6 +107,7 @@ const SESSION = z.object({
   address_books: z.boolean(),
   csrf_token: z.string(),
 });
+const FURTHER_STEP = z.object({ step: z.literal("code"), by: z.enum(["app", "email"]), reference: z.string() });
 const NAMED = z.object({ id: z.string(), name: z.string() });
 const USER_GROUP = NAMED.extend({ members_visible: z.boolean(), members: z.number(), manageable: z.boolean() });
 const RIGHTS_HOLDER = z.object({ user_id: z.string(), username: z.string(), rights: z.array(RIGHT) });
@@ -229,6 +312,13 @@ const INVITE = z.object({ invite_code: z.string() });
 const ERROR = z.object({ error: z.string() });
 
 export type User = z.infer<typeof USER>;
+export type Provider = z.infer<typeof PROVIDER>;
+export type Directory = NonNullable<z.infer<typeof DIRECTORY>["directory"]>;
+export type PendingSignIn = z.infer<typeof PENDING_SIGN_IN>;
+export type Account = z.infer<typeof ACCOUNT>;
+export type Needed = z.infer<typeof SIGN_IN_SETTINGS>["second_factor"];
+export type FurtherStep = z.infer<typeof FURTHER_STEP>;
+export type MailSettings = z.infer<typeof MAIL_SETTINGS>;
 export type Right = z.infer<typeof RIGHT>;
 export type Session = User & { rights: Right[]; address_books: boolean };
 export type UserGroup = z.infer<typeof USER_GROUP>;
@@ -341,8 +431,67 @@ export const api = {
   setUp: (input: { code: string; username: string; password: string }) => call("POST", "/setup", input),
   acceptInvite: (input: { code: string; password: string }) => call("POST", "/invites/accept", input),
   session: async () => openSession(await call("GET", "/session")),
-  signIn: async (input: { username: string; password: string }) => openSession(await call("POST", "/session", input)),
+  /** Opens a session, or returns the further step that is still missing. */
+  signIn: async (input: { username: string; password: string }) => {
+    const reply = await call("POST", "/session", input);
+    const further = FURTHER_STEP.safeParse(reply);
+    if (further.success) {
+      return further.data;
+    }
+    openSession(reply);
+  },
+  finishSignIn: async (input: { reference: string; code: string }) =>
+    openSession(await call("POST", "/session/code", input)),
+  /** The names of the providers for the sign-in page. */
+  providerNames: async () => z.array(z.string()).parse(await call("GET", "/oidc")),
+  /** Leaves this page for the provider. `fresh` names one that has to ask for the password again. */
+  startWithProvider: async (input: { provider: string } | { invite: string } | { fresh: string }) =>
+    window.location.assign(z.object({ url: z.url() }).parse(await call("POST", "/oidc/start", input)).url),
+  pendingSignIn: async () => PENDING_SIGN_IN.parse(await call("GET", "/oidc/pending")),
+  openWithProvider: async (flow: string, code?: string) =>
+    openSession(await call("POST", "/oidc/confirm", { flow, code })),
+  confirmDevice: (flow: string, code?: string) => call("POST", "/oidc/confirm", { flow, code }),
+  cancelProvider: () => call("DELETE", "/oidc/pending"),
+  /** The provider or directory that the invited person has to use, or nothing for a password. */
+  lookAtInvite: async (code: string) =>
+    z
+      .object({ provider: z.string().nullable(), directory: z.boolean() })
+      .parse(await call("POST", "/invites/look", { code })),
+  acceptWithDirectory: (input: { code: string; username: string; password: string }) =>
+    call("POST", "/invites/directory", input),
   signOut: () => call("DELETE", "/session"),
+  account: async () => ACCOUNT.parse(await call("GET", "/me")),
+  startSecondFactor: async (password: string) =>
+    z.object({ key: z.string(), uri: z.string() }).parse(await call("POST", "/me/second-factor", { password })),
+  confirmSecondFactor: async (code: string) =>
+    RECOVERY_CODES.parse(await call("POST", "/me/second-factor/confirm", { code })).recovery_codes,
+  replaceRecoveryCodes: async (password: string) =>
+    RECOVERY_CODES.parse(await call("POST", "/me/recovery-codes", { password })).recovery_codes,
+  removeSecondFactor: (password: string) => call("DELETE", "/me/second-factor", { password }),
+  /** Sends a code to the address and returns the reference for it. */
+  askEmail: async (input: { password: string; address: string }) =>
+    z.object({ reference: z.string() }).parse(await call("POST", "/me/email", input)).reference,
+  confirmEmail: (input: { reference: string; code: string }) => call("POST", "/me/email/confirm", input),
+  removeEmail: (password: string) => call("DELETE", "/me/email", { password }),
+  ownSessions: async () => z.object({ items: z.array(OWN_SESSION) }).parse(await call("GET", "/me/sessions")).items,
+  endOwnSession: (id: string) => call("DELETE", `/me/sessions/${id}`),
+  signInSettings: async () => SIGN_IN_SETTINGS.parse(await call("GET", "/sign-in-settings")),
+  setSignInSettings: (second_factor: Needed) => call("PUT", "/sign-in-settings", { second_factor }),
+  mailSettings: async () => MAIL_SETTINGS.nullable().parse(await call("GET", "/mail")),
+  saveMailSettings: (input: Omit<MailSettings, "username"> & { username?: string; password?: string }) =>
+    call("PUT", "/mail", input),
+  testMail: (to: string) => call("POST", "/mail/test", { to }),
+  providers: async () => PROVIDERS.parse(await call("GET", "/providers")),
+  saveProvider: (id: string | undefined, input: z.infer<typeof PROVIDER_SETTINGS> & { secret?: string }) =>
+    id === undefined ? call("POST", "/providers", input) : call("PUT", `/providers/${id}`, input),
+  deleteProvider: (id: string) => call("DELETE", `/providers/${id}`),
+  directory: async () => DIRECTORY.parse(await call("GET", "/directory")),
+  saveDirectory: (input: z.infer<typeof DIRECTORY_SETTINGS> & { password?: string }) =>
+    call("PUT", "/directory", input),
+  deleteDirectory: () => call("DELETE", "/directory"),
+  inviteToProvider: async (id: string, provider_id: string) =>
+    INVITE.parse(await call("POST", `/users/${id}/provider`, { provider_id })).invite_code,
+  resetSecondFactor: (id: string) => call("DELETE", `/users/${id}/second-factor`),
   users: (page: number) => readPage("/users", USER.extend({ manageable: z.boolean() }), page),
   invite: async (input: { username: string; display_name?: string; is_admin: boolean; user_group_id?: string }) =>
     INVITE.parse(await call("POST", "/users", input)).invite_code,

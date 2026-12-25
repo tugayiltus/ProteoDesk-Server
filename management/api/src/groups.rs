@@ -283,20 +283,34 @@ pub async fn join(connection: &mut PgConnection, actor: Option<(Uuid, &str)>, id
     Ok(())
 }
 
-pub async fn remove_member(admin: Admin, State(pool): State<PgPool>, Path((id, user)): Path<(Uuid, Uuid)>) -> Result<StatusCode, ApiError> {
-    let mut transaction = pool.begin().await?;
-    let user = accounts::lock_user(&mut transaction, user).await?;
-    let name = Kind::User.lock(&mut transaction, id, "FOR SHARE").await?;
+/// Takes a locked user out of a group and tells whether they were in it.
+pub async fn leave(connection: &mut PgConnection, actor: Option<(Uuid, &str)>, id: Uuid, user: &User) -> Result<bool, ApiError> {
+    let name = Kind::User.lock(connection, id, "FOR SHARE").await?;
     let removed = sqlx::query("DELETE FROM user_group_members WHERE user_group_id = $1 AND user_id = $2")
         .bind(id)
         .bind(user.id)
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await?;
     if removed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let event = Event {
+        actor,
+        action: "user_group.remove_member",
+        scope: Kind::User.table(),
+        target: &name,
+        changes: json!({ "member": user.username }),
+    };
+    audit::record(connection, event).await?;
+    Ok(true)
+}
+
+pub async fn remove_member(admin: Admin, State(pool): State<PgPool>, Path((id, user)): Path<(Uuid, Uuid)>) -> Result<StatusCode, ApiError> {
+    let mut transaction = pool.begin().await?;
+    let user = accounts::lock_user(&mut transaction, user).await?;
+    if !leave(&mut transaction, admin.actor(), id, &user).await? {
         return Err(ApiError::NotFound);
     }
-    let changes = json!({ "member": user.username });
-    Kind::User.record(&mut transaction, &admin, "user_group.remove_member", &name, changes).await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

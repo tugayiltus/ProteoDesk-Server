@@ -39,7 +39,10 @@ test("a book is shared, handed to a manager and deleted", async ({ page, browser
   const other = await (await browser.newContext()).newPage();
   await signIn(other, { username: dan, password: PASSWORD });
   await expect(other.getByRole("heading", { name: "Shared address books" })).toBeVisible();
-  await expect(other.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveText(["Address books"]);
+  await expect(other.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveText([
+    "Address books",
+    "My account",
+  ]);
   await expect(other.getByLabel("New address book name")).toHaveCount(0);
   await open(other, book);
   const own = other.getByRole("dialog");

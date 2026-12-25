@@ -112,6 +112,7 @@ test("an administrator who only assigns devices starts on the devices page", asy
     "Connections",
     "File transfers",
     "Alarms",
+    "My account",
   ]);
   await expect(page.getByText("Page 1 of 1, 0 devices")).toBeVisible();
 });
