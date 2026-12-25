@@ -90,6 +90,7 @@ test("a person of the provider protects the account without a password", async (
   await expect(page.getByText("Only the provider protects this account")).toBeVisible();
   const { key } = await setUpFactor(page);
   await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
   await enter(page, "openid-ben");
   await expect(page.getByRole("heading", { name: "Confirm your sign-in" })).toBeVisible();
@@ -156,6 +157,7 @@ test("an invitation moves an account from its password to the provider", async (
   await own.getByRole("button", { name: "Use the provider" }).click();
   await expect(own.getByText("openid-dora")).toBeVisible();
   await own.getByRole("button", { name: "Sign out" }).click();
+  await expect(own.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await signIn(own, { username: "openid-dora", password: PASSWORD });
   await expect(own.getByRole("alert")).toBeVisible();
 });
