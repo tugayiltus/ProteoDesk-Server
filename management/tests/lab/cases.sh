@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run session cases against two stock clients in the disposable laboratory.
 # Usage: cases.sh [case ...]   (default: direct)
-# LAB_HBBS=1 uses the changed hbbs (hbbs.yaml), LAB_OUT names another folder for the results.
+# LAB_HBBS=1 uses the changed hbbs (hbbs.yaml), LAB_RELAYS=1 adds a second relay (relays.yaml, needs LAB_HBBS=1),
+# LAB_OUT names another folder for the results.
 # A session counts as working only if text typed in the controller window
 # creates a file on the target.
 set -euo pipefail
@@ -12,7 +13,7 @@ WRONG_KEY="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 UI_LOG=/root/.local/share/logs/RustDesk/flutter_ffi/rustdesk_rCURRENT.log
 export LAB_ALWAYS_USE_RELAY=N
 mkdir -p "$OUT"
-compose() { docker compose -f "$LAB/compose.yaml" ${LAB_HBBS:+-f "$LAB/hbbs.yaml"} "$@"; }
+compose() { docker compose -f "$LAB/compose.yaml" ${LAB_HBBS:+-f "$LAB/hbbs.yaml"} ${LAB_RELAYS:+-f "$LAB/relays.yaml"} "$@"; }
 in_controller() { compose exec -T controller "$@" 2>/dev/null; }
 in_target() { compose exec -T target "$@" 2>/dev/null; }
 failures=0
@@ -81,6 +82,28 @@ case_offline() {
   local r=unknown; ui_log | grep -q 'desktop is offline' && r=refused
   report offline-peer refused "$r" "$(ui_log | grep 'is offline' | tail -1 | sed -E 's/.*\] //')"
   compose start target >/dev/null 2>&1
+}
+paired() { compose logs --no-color "$1" | grep -c 'got paired' || true; }
+through() { # name relay
+  local main west r used=""
+  main="$(paired hbbr)"; west="$(paired hbbr-west)"
+  connect "$PASSWORD"; r=$(type_marker); shot "$1"
+  [ "$(paired hbbr)" = "$main" ] || used="$used hbbr"
+  [ "$(paired hbbr-west)" = "$west" ] || used="$used hbbr-west"
+  report "$1" "session through $2" "$r through${used:- none}" "$(path_type); $WAITED"
+}
+case_relay-regions() {
+  local address settle=8 # hbbs looks at the relays every 3 seconds and waits up to 3 seconds
+  address="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(compose ps -q target)")"
+  mkdir -p "$LAB/target"
+  echo '{ "regions": [{ "name": "west", "networks": ["'"$address"'/32"], "relays": ["hbbr-west:21117"] }] }' >"$LAB/target/regions.json"
+  compose up -d --no-build --no-deps hbbr-west
+  recreate_hbbs Y; sleep "$settle"
+  through region-preferred hbbr-west
+  compose stop -t 2 hbbr-west; sleep "$settle"
+  through region-fallback hbbr
+  compose start hbbr-west; sleep "$settle"
+  through region-recovery hbbr-west
 }
 case_no-internet() {
   local r=blocked

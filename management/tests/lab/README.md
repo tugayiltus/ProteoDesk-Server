@@ -9,6 +9,8 @@ Two stock RustDesk 1.5.5 arm64 Linux clients and stock server 1.1.16 on an inter
 
 A session counts as working only when text typed in the window of the controller creates a file on the target.
 
+`LAB_HBBS=1 LAB_RELAYS=1 ./cases.sh relay-regions` adds a second relay and checks that a session goes through the relay of its region, through the other one while that relay is stopped, and back again.
+
 The checks below need the real management service. `management.sh` starts it with a disposable database and synthetic accounts, connects both clients to it, runs the command and stops the service. Each check starts from a new laboratory (`down`, `up`, `configure.sh`). `PICTURES=folder` keeps pictures of the client window. The scripts find the fields by their place on the test screen.
 
 | Command | What it checks |
@@ -24,6 +26,6 @@ The checks below need the real management service. `management.sh` starts it wit
 
 ## Not tested here
 
-Clipboard, audio, relay outage, reconnect inside an open session, side switching, NAT traversal across real networks, amd64, Wayland, and Windows, macOS, Android or iOS endpoints. The checks of strategies, device logs and a changed device ID need a client built from the ProteoDesk sources and are not part of this laboratory yet.
+Clipboard, audio, relay outage during a session, reconnect inside an open session, side switching, NAT traversal across real networks, amd64, Wayland, and Windows, macOS, Android or iOS endpoints. The checks of strategies, device logs and a changed device ID need a client built from the ProteoDesk sources and are not part of this laboratory yet.
 
 GitHub Actions runs the laboratory at night and by hand: `.github/workflows/proteodesk-laboratory.yml`.
