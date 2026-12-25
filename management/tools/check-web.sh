@@ -7,7 +7,8 @@ cd "$TOOLS/../web"
 export PLAYWRIGHT_BROWSERS_PATH=0 # Inside node_modules, away from the browsers of other projects.
 if [ "${1:-}" != --browsers ]; then
   [ -d node_modules ] || npm ci
-  npx playwright install --only-shell chromium webkit
+  # A fresh CI machine also needs the system libraries of the browsers. Elsewhere that would ask for the root password.
+  npx playwright install ${CI:+--with-deps} --only-shell chromium webkit
   npm run types
   npm run format & checks=($!)
   npm run lint & checks+=($!)
@@ -22,9 +23,18 @@ fi
 shift
 CONSOLE_URL="$PROTEODESK_PUBLIC_ADDRESS"
 export CONSOLE_URL
-caddy="$(docker run -d --rm -p "127.0.0.1:${CONSOLE_URL##*:}:8443" -e PROTEODESK_SITE=https://localhost:8443 \
-  -e "PROTEODESK_API=host.docker.internal:${API_URL##*:}" -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
-  -v "$PWD/out:/srv:ro" caddy:2-alpine)"
+if [ "$(uname)" = Linux ] && [ "$(docker info --format '{{.OperatingSystem}}')" != "Docker Desktop" ]; then
+  # Containers of Docker Engine cannot reach 127.0.0.1 of the host, where the service listens. So Caddy joins its network.
+  network=(--network host -e "PROTEODESK_SITE=$CONSOLE_URL" -e "PROTEODESK_API=127.0.0.1:${API_URL##*:}"
+    -v "$TOOLS/host-network.Caddyfile:/etc/caddy/host-network.Caddyfile:ro")
+  config=/etc/caddy/host-network.Caddyfile
+else
+  network=(-p "127.0.0.1:${CONSOLE_URL##*:}:8443" -e PROTEODESK_SITE=https://localhost:8443
+    -e "PROTEODESK_API=host.docker.internal:${API_URL##*:}")
+  config=/etc/caddy/Caddyfile
+fi
+caddy="$(docker run -d --rm "${network[@]}" -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$PWD/out:/srv:ro" \
+  caddy:2-alpine caddy run --config "$config")"
 trap 'docker rm -f "$caddy" ${directory:+"$directory"} >/dev/null' EXIT
 directory="$(docker create --rm --tmpfs /var/lib/ldap -v "$TOOLS/../api/tests/ldap:/config:ro" \
   -p 127.0.0.1::636 --entrypoint /usr/sbin/slapd osixia/openldap:1.5.0 -f /config/slapd-tls.conf -h "ldap:/// ldaps:///" -d 0)"

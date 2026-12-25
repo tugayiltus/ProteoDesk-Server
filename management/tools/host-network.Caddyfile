@@ -1,0 +1,9 @@
+# The console in the network of the host, for check-web.sh with Docker Engine on Linux. Nothing but this computer can
+# reach it, and it takes no other port: no administration endpoint and no redirect from port 80.
+{
+	admin off
+	auto_https disable_redirects
+	default_bind 127.0.0.1
+}
+
+import /etc/caddy/Caddyfile
