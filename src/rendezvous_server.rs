@@ -1,6 +1,7 @@
 use crate::admission::{connection_type, Admission, Grant, Question};
 use crate::common::*;
 use crate::peer::*;
+use crate::relay_regions::RelayRegions;
 use hbb_common::{
     allow_err, bail,
     bytes::{Bytes, BytesMut},
@@ -46,6 +47,7 @@ enum Data {
     Msg(Box<RendezvousMessage>, SocketAddr),
     RelayServers0(String),
     RelayServers(RelayServers),
+    RelayRegions(RelayRegions),
 }
 
 const REG_TIMEOUT: i64 = 30_000;
@@ -184,6 +186,7 @@ pub struct RendezvousServer {
     tx: Sender,
     relay_servers: Arc<RelayServers>,
     relay_servers0: Arc<RelayServers>,
+    relay_regions: Arc<RelayRegions>,
     rendezvous_servers: Arc<Vec<String>>,
     inner: Arc<Inner>,
     admission: Option<Arc<Admission>>,
@@ -217,6 +220,15 @@ impl RendezvousServer {
             bail!("Connection admission needs the private key of the server");
         }
         log::info!("connection admission: {}", if admission.is_some() { "on" } else { "off" });
+        let regions_file = get_arg("relay-regions");
+        let relay_regions = if regions_file.is_empty() {
+            RelayRegions::default()
+        } else {
+            // The option as written, so that a name that does not resolve now does not stop the start.
+            let relays: Vec<_> = get_arg("relay-servers").split(',').map(Into::into).collect();
+            RelayRegions::load(&regions_file, &relays)?
+        };
+        log::info!("relay regions: {} networks", relay_regions.networks());
         let nat_port = port - 1;
         let ws_port = port + 2;
         let pm = PeerMap::new().await?;
@@ -246,6 +258,7 @@ impl RendezvousServer {
             tx: tx.clone(),
             relay_servers: Default::default(),
             relay_servers0: Default::default(),
+            relay_regions: Arc::new(relay_regions),
             rendezvous_servers: Arc::new(rendezvous_servers),
             inner: Arc::new(Inner {
                 serial,
@@ -378,6 +391,7 @@ impl RendezvousServer {
                         Data::Msg(msg, addr) => { allow_err!(socket.send(msg.as_ref(), addr).await); }
                         Data::RelayServers0(rs) => { self.parse_relay_servers(&rs); }
                         Data::RelayServers(rs) => { self.relay_servers = Arc::new(rs); }
+                        Data::RelayRegions(regions) => { self.relay_regions = Arc::new(regions); }
                     }
                 }
                 res = socket.next() => {
@@ -680,7 +694,8 @@ impl RendezvousServer {
                             // https://github.com/rustdesk/rustdesk-server/issues/24
                             rr.relay_server = self.inner.local_ip.clone();
                         } else if rr.relay_server == self.inner.local_ip {
-                            rr.relay_server = self.get_relay_server(addr.ip(), addr_b.ip());
+                            // The target answers here, addr_b is the caller.
+                            rr.relay_server = self.get_relay_server(addr_b.ip(), addr.ip());
                         }
                     }
                     msg_out.set_relay_response(rr);
@@ -1115,14 +1130,17 @@ impl RendezvousServer {
         self.relay_servers = self.relay_servers0.clone();
     }
 
-    fn get_relay_server(&self, _pa: IpAddr, _pb: IpAddr) -> String {
+    fn get_relay_server(&self, caller: IpAddr, target: IpAddr) -> String {
         if self.relay_servers.is_empty() {
             return "".to_owned();
         } else if self.relay_servers.len() == 1 {
             return self.relay_servers[0].clone();
         }
-        let i = ROTATION_RELAY_SERVER.fetch_add(1, Ordering::SeqCst) % self.relay_servers.len();
-        self.relay_servers[i].clone()
+        let relays = self
+            .relay_regions
+            .candidates(&self.relay_servers, caller, target);
+        let i = ROTATION_RELAY_SERVER.fetch_add(1, Ordering::SeqCst) % relays.len();
+        relays[i].clone()
     }
 
     async fn check_cmd(&self, cmd: &str) -> String {
@@ -1149,6 +1167,19 @@ impl RendezvousServer {
                 } else {
                     for ip in self.relay_servers.iter() {
                         let _ = writeln!(res, "{ip}");
+                    }
+                }
+            }
+            Some("reload-geo" | "rg") => {
+                match RelayRegions::load(&get_arg("relay-regions"), &self.relay_servers0) {
+                    Ok(regions) => {
+                        res = format!("relay regions: {} networks", regions.networks());
+                        log::info!("{res}");
+                        self.tx.send(Data::RelayRegions(regions)).ok();
+                    }
+                    Err(err) => {
+                        res = format!("The old relay regions stay: {err:#}");
+                        log::error!("{res}");
                     }
                 }
             }
