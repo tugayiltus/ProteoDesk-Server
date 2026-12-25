@@ -1,0 +1,58 @@
+openapi: 3.1.0
+info:
+  title: ProteoDesk internal API
+  version: "1"
+  description: >-
+    Calls from hbbs to the management service. The reverse proxy must not forward /internal.
+    hbbs refuses the connection for every answer that is not a valid "allow".
+security: [{ service: [] }]
+paths:
+  /internal/v1/admission:
+    post:
+      description: Decides on one PunchHoleRequest or RequestRelay. The decision tables are in admission.md.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Request" } } }
+      responses:
+        "200":
+          description: A decision. A refusal is also a 200.
+          content: { application/json: { schema: { oneOf: [{ $ref: "#/components/schemas/Allow" }, { $ref: "#/components/schemas/Deny" }] } } }
+        "400": { description: The request body is not valid. }
+        "401": { description: The service secret is missing or wrong. }
+        "404": { description: The management service has no service secret. }
+        "500": { description: The decision failed. }
+components:
+  securitySchemes:
+    service: { type: http, scheme: bearer, description: The service secret that hbbs and the management service share. }
+  schemas:
+    Request:
+      type: object
+      additionalProperties: false
+      required: [target, token, request, connection_type, transport, address]
+      properties:
+        target: { type: string, description: RustDesk ID of the device. }
+        token: { type: string, description: Account token of the caller. Empty when the caller is not signed in. }
+        request: { enum: [punch_hole, relay] }
+        connection_type:
+          description: Null for a relay request, because the stock client does not send the type there.
+          enum: [desktop, file_transfer, port_forward, rdp, camera, terminal, null]
+        transport: { enum: [tcp, websocket] }
+        address: { type: string, description: IP address of the caller. }
+    Allow:
+      type: object
+      additionalProperties: false
+      required: [decision, control_permissions, audit_ref]
+      properties:
+        decision: { const: allow }
+        control_permissions:
+          type: integer
+          minimum: 0
+          description: Value for ControlPermissions.permissions. Two bits for each permission, 0 keeps the setting of the device and 1 switches it off.
+        audit_ref: { type: string, format: uuid, description: Value for ControlledContext.conn_audit_ref. }
+    Deny:
+      type: object
+      additionalProperties: false
+      required: [decision, message]
+      properties:
+        decision: { const: deny }
+        message: { type: string, minLength: 1, description: Text for the caller. It does not tell whether the device exists. }

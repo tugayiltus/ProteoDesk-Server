@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::accounts;
 use crate::audit::{self, Event};
-use crate::groups::member_rights;
+use crate::groups::{self, member_rights};
 use crate::http::{ApiError, Input, Page};
 use crate::sessions::{Admin, Staff};
 
@@ -36,7 +36,8 @@ const MANAGED: &str = "b.name IS NOT NULL AND ($1 IS NULL OR b.id IN (\
 struct Book {
     id: Uuid,
     name: String,
-    owner: String,
+    /// None when the viewer may not see the name.
+    owner: Option<String>,
     entries: i64,
     shares: i64,
     saved_passwords: i64,
@@ -44,12 +45,18 @@ struct Book {
     known_passwords: i64,
 }
 
-const BOOK: &str = "SELECT b.id, b.name, u.username AS owner, \
-     (SELECT count(*) FROM address_book_peers WHERE book_id = b.id) AS entries, \
-     (SELECT count(*) FROM address_book_shares WHERE book_id = b.id) AS shares, \
-     (SELECT count(*) FROM saved_passwords WHERE book_id = b.id) AS saved_passwords, \
-     (SELECT count(DISTINCT (kind, owner)) FROM known_passwords WHERE book_id = b.id) AS known_passwords \
-     FROM address_books b JOIN users u ON u.id = b.owner_id";
+/// Reads books for the viewer `$1` with the rights `$2` of `member_rights`.
+fn select_book() -> String {
+    format!(
+        "SELECT b.id, b.name, CASE WHEN {} THEN u.username END AS owner, \
+         (SELECT count(*) FROM address_book_peers WHERE book_id = b.id) AS entries, \
+         (SELECT count(*) FROM address_book_shares WHERE book_id = b.id) AS shares, \
+         (SELECT count(*) FROM saved_passwords WHERE book_id = b.id) AS saved_passwords, \
+         (SELECT count(DISTINCT (kind, owner)) FROM known_passwords WHERE book_id = b.id) AS known_passwords \
+         FROM address_books b JOIN users u ON u.id = b.owner_id",
+        accounts::in_view()
+    )
+}
 
 impl Book {
     fn view(&self) -> Value {
@@ -99,12 +106,16 @@ pub async fn list(staff: Staff, State(pool): State<PgPool>, page: Page) -> Resul
         .bind(staff.limit())
         .fetch_one(&pool)
         .await?;
-    let books: Vec<Book> = sqlx::query_as(AssertSqlSafe(format!("{BOOK} WHERE {MANAGED} ORDER BY lower(b.name) LIMIT $2 OFFSET $3")))
-        .bind(staff.limit())
-        .bind(page.limit)
-        .bind(page.offset)
-        .fetch_all(&pool)
-        .await?;
+    let books: Vec<Book> = sqlx::query_as(AssertSqlSafe(format!(
+        "{} WHERE {MANAGED} ORDER BY lower(b.name) LIMIT $3 OFFSET $4",
+        select_book()
+    )))
+    .bind(staff.limit())
+    .bind(member_rights())
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(&pool)
+    .await?;
     Ok(Json(json!({ "total": total, "items": books.iter().map(Book::view).collect::<Vec<_>>() })))
 }
 
@@ -125,13 +136,16 @@ pub async fn create(admin: Admin, State(pool): State<PgPool>, Input(input): Inpu
         .await?
         .ok_or(NAME_TAKEN)?;
     record(&mut transaction, admin.actor(), "address_book.create", name, json!({})).await?;
-    let book = find(&mut transaction, id).await?;
+    let book = find(&mut transaction, None, id).await?;
     transaction.commit().await?;
     Ok((StatusCode::CREATED, Json(book.view())))
 }
 
-async fn find(connection: &mut PgConnection, id: Uuid) -> sqlx::Result<Book> {
-    sqlx::query_as(AssertSqlSafe(format!("{BOOK} WHERE b.id = $1")))
+/// Reads a book as `viewer` may see it. NULL stands for a global administrator.
+async fn find(connection: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> sqlx::Result<Book> {
+    sqlx::query_as(AssertSqlSafe(format!("{} WHERE b.id = $3", select_book())))
+        .bind(viewer)
+        .bind(member_rights())
         .bind(id)
         .fetch_one(connection)
         .await
@@ -147,7 +161,7 @@ pub struct BookChange {
 pub async fn update(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uuid>, Input(input): Input<BookChange>) -> Result<Json<Value>, ApiError> {
     let mut transaction = pool.begin().await?;
     lock(&mut transaction, &staff, id).await?;
-    let mut book = find(&mut transaction, id).await?;
+    let mut book = find(&mut transaction, staff.limit(), id).await?;
     let mut changes = Map::new();
     if let Some(name) = &input.name {
         let name = valid_name(name)?;
@@ -170,14 +184,14 @@ pub async fn update(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uui
             return Err(ApiError::Forbidden("Only a global administrator can change the owner"));
         }
         let (user, owner) = accounts::visible(&mut transaction, None, owner).await?.ok_or(ApiError::NotFound)?;
-        if owner != book.owner {
+        if Some(&owner) != book.owner.as_ref() {
             sqlx::query("UPDATE address_books SET owner_id = $2 WHERE id = $1")
                 .bind(id)
                 .bind(user)
                 .execute(&mut *transaction)
                 .await?;
             changes.insert("owner".into(), json!({ "from": book.owner, "to": owner }));
-            book.owner = owner;
+            book.owner = Some(owner);
         }
     }
     if !changes.is_empty() {
@@ -212,25 +226,43 @@ struct Share {
 
 const SHARE: &str = "SELECT s.id, s.rule, \
      CASE WHEN s.everyone THEN 'everyone' WHEN s.user_id IS NOT NULL THEN 'user' ELSE 'user_group' END AS kind, \
-     COALESCE(u.username, g.name, 'Everyone') AS name \
-     FROM address_book_shares s LEFT JOIN users u ON u.id = s.user_id LEFT JOIN user_groups g ON g.id = s.user_group_id";
+     COALESCE(u.username, g.name, 'Everyone') AS name";
 
+const SHARES: &str = "address_book_shares s LEFT JOIN users u ON u.id = s.user_id LEFT JOIN user_groups g ON g.id = s.user_group_id";
+
+/// Shares whose account or group the viewer `$1` may know, with the rights `$2` of `member_rights`.
+fn share_in_view() -> String {
+    format!(
+        "(CASE WHEN s.everyone THEN TRUE WHEN s.user_id IS NOT NULL THEN {} ELSE {} END)",
+        accounts::in_view(),
+        groups::IN_SCOPE
+    )
+}
+
+/// The shares that the viewer may see, and how many others there are.
 pub async fn shares(staff: Staff, State(pool): State<PgPool>, Path(id): Path<Uuid>, page: Page) -> Result<Json<Value>, ApiError> {
     let mut transaction = pool.begin().await?;
     lock(&mut transaction, &staff, id).await?;
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM address_book_shares WHERE book_id = $1")
-        .bind(id)
-        .fetch_one(&mut *transaction)
-        .await?;
-    let shares: Vec<Share> = sqlx::query_as(AssertSqlSafe(format!(
-        "{SHARE} WHERE s.book_id = $1 ORDER BY kind, lower(COALESCE(u.username, g.name)) LIMIT $2 OFFSET $3"
+    let in_view = share_in_view();
+    let (total, others): (i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT count(*) FILTER (WHERE {in_view}), count(*) FILTER (WHERE NOT {in_view}) FROM {SHARES} WHERE s.book_id = $3"
     )))
+    .bind(staff.limit())
+    .bind(member_rights())
+    .bind(id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    let shares: Vec<Share> = sqlx::query_as(AssertSqlSafe(format!(
+        "{SHARE} FROM {SHARES} WHERE s.book_id = $3 AND {in_view} ORDER BY kind, lower(COALESCE(u.username, g.name)) LIMIT $4 OFFSET $5"
+    )))
+    .bind(staff.limit())
+    .bind(member_rights())
     .bind(id)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(&mut *transaction)
     .await?;
-    Ok(Json(json!({ "total": total, "items": shares })))
+    Ok(Json(json!({ "total": total, "others": others, "items": shares })))
 }
 
 /// Exactly one of `username`, `user_group_id` and `everyone: true` names the target.
@@ -323,7 +355,7 @@ pub async fn unshare(staff: Staff, State(pool): State<PgPool>, Path((id, share))
 async fn alter(staff: &Staff, pool: &PgPool, id: Uuid, share: Uuid, rule: Option<Rule>) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     let book = lock(&mut transaction, staff, id).await?;
-    let before: Option<Share> = sqlx::query_as(AssertSqlSafe(format!("{SHARE} WHERE s.book_id = $1 AND s.id = $2")))
+    let before: Option<Share> = sqlx::query_as(AssertSqlSafe(format!("{SHARE} FROM {SHARES} WHERE s.book_id = $1 AND s.id = $2")))
         .bind(id)
         .bind(share)
         .fetch_optional(&mut *transaction)

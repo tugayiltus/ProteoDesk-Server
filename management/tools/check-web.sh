@@ -28,6 +28,7 @@ if [ "$(uname)" = Linux ] && [ "$(docker info --format '{{.OperatingSystem}}')" 
   network=(--network host -e "PROTEODESK_SITE=$CONSOLE_URL" -e "PROTEODESK_API=127.0.0.1:${API_URL##*:}"
     -v "$TOOLS/host-network.Caddyfile:/etc/caddy/host-network.Caddyfile:ro")
   config=/etc/caddy/host-network.Caddyfile
+  interfaces_on_host=1
 else
   network=(-p "127.0.0.1:${CONSOLE_URL##*:}:8443" -e PROTEODESK_SITE=https://localhost:8443
     -e "PROTEODESK_API=host.docker.internal:${API_URL##*:}")
@@ -45,4 +46,14 @@ docker exec -i "$directory" ldapadd -x -D cn=admin,dc=example,dc=test -w synthet
 DIRECTORY_URL="ldaps://localhost:$(docker port "$directory" 636/tcp | head -1 | sed 's/.*://')"
 export DIRECTORY_URL
 for _ in $(seq 1 60); do curl -fsk "$CONSOLE_URL/admin/v1/health" >/dev/null && break; sleep 0.25; done
+if [ -n "${interfaces_on_host:-}" ]; then
+  # Docker Engine adds a network interface to the host for each container. The interface gets its IPv6 address up to some
+  # seconds after the container runs, and then Chromium stops open requests with ERR_NETWORK_CHANGED. So wait for silence.
+  for round in $(seq 1 10); do
+    changes="$({ timeout 3 ip -o monitor link address || [ $? = 124 ]; })"
+    [ -n "$changes" ] || break
+    printf 'Network interfaces still change:\n%s\n' "$changes"
+    [ "$round" -lt 10 ] || { echo "The network interfaces of the host do not settle." >&2; exit 1; }
+  done
+fi
 npm run test -- "$@"

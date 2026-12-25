@@ -1,0 +1,644 @@
+openapi: 3.1.0
+info:
+  title: RustDesk client HTTP API as consumed by the pinned client
+  version: 0.1.0
+  description: |
+    Derived from the source of client 1.5.5. It describes what the client sends and
+    what it can decode, not a server someone else ships. This file is the only definition of this API.
+    x-evidence values: simulator (HTTP tests pass against the simulator), stock-client (a stock 1.5.5
+    client was also observed), source (read from code only).
+    General rules:
+    - Any JSON object with an "error" key is treated as a failure, even with status 200.
+    - A 401 on user, group or address book calls makes the client drop its login.
+    - Bodies must be parsed as JSON whatever the Content-Type is.
+security: [{ bearer: [] }]
+paths:
+  /api/login-options:
+    get:
+      x-consumer: flutter/lib/models/user_model.dart
+      x-evidence: stock-client
+      security: []
+      responses:
+        "200":
+          description: >-
+            The sign-in providers, each as oidc/ and its name. Empty when only local accounts exist. The client shows
+            a button for each one.
+          content: { application/json: { schema: { type: array, items: { type: string, pattern: ^oidc/ } } } }
+  /api/oidc/auth:
+    post:
+      x-consumer: src/hbbs_http/account.rs
+      x-evidence: stock-client
+      description: Starts a sign-in at a provider. The client opens the url in the browser of its computer.
+      security: []
+      requestBody:
+        required: true
+        content: { "*/*": { schema: { $ref: "#/components/schemas/OidcRequest" } } }
+      responses:
+        "200":
+          description: The code is only for the questions of this client. It is not part of the url.
+          content: { application/json: { schema: { $ref: "#/components/schemas/OidcStart" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/oidc/auth-query:
+    get:
+      x-consumer: src/hbbs_http/account.rs
+      x-evidence: stock-client
+      description: >-
+        The client asks each second for up to 3 minutes. It ignores the status and reads only the body. It asks again
+        as long as the error contains "No authed oidc is found". Any other error ends the sign-in and is shown.
+      security: []
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: uuid, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The session, only once and only for the device that started, or the text for waiting.
+          content: { application/json: { schema: { $ref: "#/components/schemas/OidcAnswer" } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/login:
+    post:
+      x-consumer: flutter/lib/models/user_model.dart
+      x-evidence: stock-client
+      description: The Dart client sets no Content-Type, so the header reads text/plain.
+      security: []
+      requestBody:
+        required: true
+        content: { "*/*": { schema: { $ref: "#/components/schemas/LoginRequest" } } }
+      responses:
+        "200":
+          description: Signed in, or a further step is needed.
+          content: { application/json: { schema: { $ref: "#/components/schemas/LoginResponse" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/currentUser:
+    post:
+      x-consumer: flutter/lib/models/user_model.dart
+      x-evidence: stock-client
+      description: Status 400 also drops the login, so do not use it for temporary failures.
+      requestBody: { $ref: "#/components/requestBodies/Device" }
+      responses:
+        "200":
+          description: The user object itself, without a wrapper.
+          content: { application/json: { schema: { $ref: "#/components/schemas/User" } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/logout:
+    post:
+      x-consumer: flutter/lib/models/user_model.dart
+      x-evidence: stock-client
+      description: The client waits 2 seconds and ignores failures.
+      requestBody: { $ref: "#/components/requestBodies/Device" }
+      responses:
+        "200": { $ref: "#/components/responses/Empty" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/users:
+    get:
+      x-consumer: flutter/lib/models/group_model.dart
+      x-evidence: stock-client
+      parameters: &accessible
+        - { $ref: "#/components/parameters/current" }
+        - { $ref: "#/components/parameters/pageSize" }
+        - { name: accessible, in: query, schema: { type: string }, description: Sent empty. }
+        - { name: status, in: query, schema: { type: string }, description: Sent as 1. }
+      responses:
+        "200":
+          description: Users the caller may see. Scope is applied before counting.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties: { data: { items: { $ref: "#/components/schemas/User" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/peers:
+    get:
+      x-consumer: flutter/lib/models/group_model.dart
+      x-evidence: stock-client
+      parameters: *accessible
+      responses:
+        "200":
+          description: Devices the caller may see. Scope is applied before counting.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties: { data: { items: { $ref: "#/components/schemas/Device" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/device-group/accessible:
+    get:
+      x-consumer: flutter/lib/models/group_model.dart
+      x-evidence: stock-client
+      parameters:
+        - { $ref: "#/components/parameters/current" }
+        - { $ref: "#/components/parameters/pageSize" }
+      responses:
+        "200":
+          description: Device groups the caller may see.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties: { data: { items: { type: object, required: [name], properties: { name: { type: string } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/ab/settings:
+    post:
+      x-consumer: flutter/lib/models/ab_model.dart
+      x-evidence: stock-client
+      description: Sent with Content-Type application/json and an empty body.
+      responses:
+        "200":
+          description: The most entries one book may have, personal books included. 0 means no limit.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { max_peer_one_ab: { type: integer, minimum: 0 } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Legacy" }
+  /api/ab/personal:
+    post:
+      x-consumer: flutter/lib/models/ab_model.dart
+      x-evidence: stock-client
+      description: Empty body. A 404 selects the legacy single address book.
+      responses:
+        "200":
+          description: Identifier of the personal book.
+          content:
+            application/json:
+              schema: { type: object, required: [guid], properties: { guid: { type: string, minLength: 1 } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Legacy" }
+  /api/ab/shared/profiles:
+    post:
+      x-consumer: flutter/lib/models/ab_model.dart
+      x-evidence: stock-client
+      description: >-
+        Empty body. The client keeps books by name, so every name in the list is different and none is
+        "My address book" or "Legacy address book".
+      parameters:
+        - { $ref: "#/components/parameters/current" }
+        - { $ref: "#/components/parameters/pageSize" }
+      responses:
+        "200":
+          description: Books shared with the caller.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties: { data: { items: { $ref: "#/components/schemas/BookProfile" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Legacy" }
+  /api/ab/peers:
+    post:
+      x-consumer: flutter/lib/models/ab_model.dart
+      x-evidence: stock-client
+      description: Empty body. The book is named by the ab query parameter.
+      parameters:
+        - { $ref: "#/components/parameters/current" }
+        - { $ref: "#/components/parameters/pageSize" }
+        - { name: ab, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Entries of one book.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties: { data: { items: { $ref: "#/components/schemas/BookPeer" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/ab/tags/{guid}:
+    post:
+      x-consumer: flutter/lib/models/ab_model.dart
+      x-evidence: stock-client
+      description: Empty body. The reply is a bare list, not a page.
+      parameters: [{ $ref: "#/components/parameters/guid" }]
+      responses:
+        "200":
+          description: Tags of one book.
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Tag" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/ab/peer/add/{guid}:
+    post: &bookWrite
+      x-consumer: flutter/lib/models/ab_model.dart
+      x-evidence: source
+      description: >-
+        All changes need rule 2 or 3 and get 403 otherwise. An ID that is already in the book and a
+        full book get 409.
+      parameters: [{ $ref: "#/components/parameters/guid" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/BookPeer" } } }
+      responses: &actionResponses
+        "200": { $ref: "#/components/responses/Empty" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/ab/peer/update/{guid}:
+    put:
+      <<: *bookWrite
+      description: Sends id and only the changed fields.
+  /api/ab/peer/{guid}:
+    delete:
+      <<: *bookWrite
+      description: Body is a list of device IDs.
+      requestBody: &nameList
+        required: true
+        content: { application/json: { schema: { type: array, items: { type: string } } } }
+  /api/ab/tag/add/{guid}:
+    post:
+      <<: *bookWrite
+      requestBody: &tagBody
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Tag" } } }
+  /api/ab/tag/rename/{guid}:
+    put:
+      <<: *bookWrite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [old, new], properties: { old: { type: string }, new: { type: string } } }
+  /api/ab/tag/update/{guid}:
+    put:
+      <<: *bookWrite
+      requestBody: *tagBody
+  /api/ab/tag/{guid}:
+    delete:
+      <<: *bookWrite
+      description: Body is a list with one tag name.
+      requestBody: *nameList
+  /api/ab:
+    get:
+      x-consumer: flutter/lib/models/ab_model.dart
+      x-evidence: simulator
+      description: Legacy mode only.
+      responses:
+        "200":
+          description: null for an empty book. Otherwise data is a JSON document inside a string.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: "null"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { type: string, contentMediaType: application/json }
+                      licensed_devices: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      x-consumer: flutter/lib/models/ab_model.dart
+      x-evidence: simulator
+      description: Legacy mode only. Replaces the whole book.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [data], properties: { data: { type: string } } } } }
+      responses:
+        "200": { $ref: "#/components/responses/Empty" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/sysinfo_ver:
+    post:
+      x-consumer: src/hbbs_http/sync.rs
+      x-evidence: simulator
+      description: >-
+        Empty body. The pinned client calls this only for rustdesk.com hosts, so a self-hosted server
+        does not receive it from that client.
+      security: []
+      responses:
+        "200":
+          description: Opaque version text, compared for equality.
+          content: { text/plain: { schema: { type: string } } }
+  /api/sysinfo:
+    post:
+      x-consumer: src/hbbs_http/sync.rs
+      x-evidence: stock-client
+      description: No session token is sent. id and uuid do not prove device identity.
+      security: []
+      requestBody:
+        required: true
+        content: { "*/*": { schema: { $ref: "#/components/schemas/Sysinfo" } } }
+      responses:
+        "200":
+          description: >-
+            SYSINFO_UPDATED means stored. ID_NOT_FOUND makes the client retry on the next heartbeat.
+            Any other text makes it wait before retrying.
+          content: { text/plain: { schema: { type: string, examples: [SYSINFO_UPDATED, ID_NOT_FOUND] } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/heartbeat:
+    post:
+      x-consumer: src/hbbs_http/sync.rs
+      x-evidence: stock-client
+      description: No session token is sent. Repeated while a session is open and at idle intervals.
+      security: []
+      requestBody:
+        required: true
+        content: { "*/*": { schema: { $ref: "#/components/schemas/Heartbeat" } } }
+      responses:
+        "200":
+          description: All keys are optional. An empty object is valid.
+          content: { application/json: { schema: { $ref: "#/components/schemas/HeartbeatReply" } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/devices/deploy:
+    post:
+      x-consumer: src/ui_interface.rs
+      x-evidence: source
+      description: >-
+        rustdesk --deploy, as root on an installed client. Needs an API token with the scope enroll.
+        The client ignores the status and shows any reply without a known result as an error.
+      security: [{ apiToken: [] }]
+      requestBody:
+        required: true
+        content: { "*/*": { schema: { $ref: "#/components/schemas/Deployment" } } }
+      responses:
+        "200":
+          description: >-
+            OK means recorded, also when it was before. ID_TAKEN means that the ID belongs to another
+            machine. NOT_ENABLED is never sent.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result]
+                properties: { result: { enum: [OK, INVALID_INPUT, ID_TAKEN, NOT_ENABLED] } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/devices/cli:
+    post:
+      x-consumer: src/core_main.rs
+      x-evidence: source
+      description: >-
+        rustdesk --assign, as root on an installed client, and proteodesk assign, which sends no uuid.
+        Needs an API token with the scope assign for user_name and device_group_name, and with the
+        scope address_books for the address book fields. All fields are applied or none. Repeating a
+        request changes nothing. A field that the server does not support is refused.
+      security: [{ apiToken: [] }]
+      requestBody:
+        required: true
+        content: { "*/*": { schema: { $ref: "#/components/schemas/Assignment" } } }
+      responses:
+        "200": { $ref: "#/components/responses/Empty" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/audit/{kind}:
+    post:
+      x-consumer: src/server/connection.rs
+      x-evidence: source
+      description: >-
+        conn, file or alarm events. No session token is sent. A conn event has conn_id. It is "new" with
+        conn_audit_ref when the connection reaches the device, has peer and no action when the device
+        accepts it, and is "close" at its end. The client sends an event again until it gets a reply
+        with success, so a repeated event must change nothing. Its nonce stays the same.
+        A file event has conn_id, type (0 from the device, 1 to it), path, is_file and info. An alarm has typ and
+        info. info is a JSON text. In a file event it names num and files, each with a name and a size.
+      security: []
+      parameters: [{ name: kind, in: path, required: true, schema: { enum: [conn, file, alarm] } }]
+      requestBody: { required: true, content: { "*/*": { schema: { type: object, required: [id, uuid] } } } }
+      responses:
+        "200":
+          description: >-
+            An empty body. The client takes any other body as a failure, sends the event up to three times
+            and then drops it. The reply is the same for stored and ignored events.
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, description: Opaque access_token from login. }
+    apiToken: { type: http, scheme: bearer, description: Token that a global administrator created in the console. }
+  parameters:
+    current: { name: current, in: query, required: true, schema: { type: integer, minimum: 1 } }
+    pageSize: { name: pageSize, in: query, required: true, schema: { type: integer, minimum: 1 }, description: The client sends 100. }
+    guid: { name: guid, in: path, required: true, schema: { type: string } }
+  requestBodies:
+    Device:
+      required: true
+      content: { "*/*": { schema: { type: object, required: [id, uuid], properties: { id: { type: string }, uuid: { type: string } } } } }
+  responses:
+    Empty:
+      description: Success. The body must be empty, because the client shows any other body of an address book write as an error.
+    Error:
+      description: Failure. The client shows the error text.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Legacy: { description: The server has no shared address books. The client falls back to /api/ab. }
+  schemas:
+    Error: { type: object, required: [error], properties: { error: { type: string, minLength: 1 } } }
+    Page:
+      type: object
+      required: [total, data]
+      description: The client reads total from the first page and asks again while current * pageSize < total.
+      properties: { total: { type: integer, minimum: 0 }, data: { type: array } }
+    User:
+      type: object
+      required: [name]
+      not: { required: [error] }
+      properties:
+        name: { type: string, minLength: 1 }
+        display_name: { type: string }
+        avatar: { type: string }
+        email: { type: string }
+        note: { type: string }
+        status: { type: integer, enum: [-1, 0, 1], description: -1 unverified, 0 disabled, 1 normal. }
+        is_admin: { type: boolean }
+    LoginRequest:
+      type: object
+      required: [id, uuid]
+      properties:
+        username: { type: string }
+        password: { type: string }
+        id: { type: string }
+        uuid: { type: string }
+        autoLogin: { type: boolean }
+        type: { type: string }
+        verificationCode: { type: string, description: The code of the further step. }
+        tfaCode: { type: string, description: The same code when it comes from an app. }
+        secret: { type: string }
+        deviceInfo: { type: object }
+    OidcRequest:
+      type: object
+      required: [op, id, uuid]
+      properties:
+        op: { type: string, description: The name of the provider without oidc/. }
+        id: { type: string }
+        uuid: { type: string }
+        deviceInfo: { type: object }
+        apiDomain: { type: string }
+    OidcStart:
+      type: object
+      required: [code, url]
+      not: { required: [error] }
+      properties: { code: { type: string, minLength: 1 }, url: { type: string, format: uri } }
+    OidcAnswer:
+      oneOf:
+        - type: object
+          required: [error]
+          properties: { error: { type: string, pattern: No authed oidc is found } }
+        - type: object
+          required: [type, access_token, user]
+          not: { required: [error] }
+          properties:
+            type: { const: access_token }
+            access_token: { type: string, minLength: 1 }
+            user:
+              allOf: [{ $ref: "#/components/schemas/User" }]
+              description: Unlike the answer of a sign-in with a password, the client refuses it without info.
+              required: [info]
+              properties: { info: { type: object } }
+    LoginResponse:
+      oneOf:
+        - type: object
+          required: [type, access_token, user]
+          properties:
+            type: { const: access_token }
+            access_token: { type: string, minLength: 1 }
+            user: { $ref: "#/components/schemas/User" }
+        - type: object
+          description: >-
+            One further step. The type is always email_check. tfa_type says which code the client asks for:
+            tfa_check for a code of six digits from an app, otherwise a code of six characters from an email.
+            The client then sends login again with type email_code, this secret and the code. It accepts only
+            access_token as the answer, so there cannot be a second further step.
+          required: [type, tfa_type, secret, user]
+          not: { required: [access_token] }
+          properties:
+            type: { const: email_check }
+            tfa_type: { enum: [email_check, tfa_check] }
+            secret: { type: string, minLength: 1 }
+            user: { $ref: "#/components/schemas/User" }
+    Device:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, description: Text. Never a number. }
+        info:
+          type: object
+          properties: { username: { type: string }, os: { type: string }, device_name: { type: string } }
+        status: { type: integer }
+        user: { type: string }
+        user_name: { type: string }
+        device_group_name: { type: string }
+        note: { type: string }
+    BookProfile:
+      type: object
+      required: [guid, name, owner, rule]
+      properties:
+        guid: { type: string }
+        name: { type: string }
+        owner: { type: string, description: User name. The client always shows it. }
+        note: { type: string }
+        rule: { type: integer, enum: [1, 2, 3], description: Read, read and write, full control. }
+        info:
+          type: object
+          description: >-
+            Only when a password is saved for the whole book. The client uses it for devices of the book
+            that have no password of their own.
+          properties: { password: { type: string } }
+    BookPeer:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        hash:
+          type: string
+          description: >-
+            Personal books only. The client connects with it as with the password itself. Empty removes it. The
+            service ignores it while saving passwords is off.
+        password:
+          type: string
+          description: >-
+            Shared books only. Everyone who may read the book gets it. Empty removes it. The service
+            ignores it while saving passwords is off.
+        username: { type: string }
+        hostname: { type: string }
+        platform: { type: string }
+        alias: { type: string }
+        tags: { type: array, items: { type: string } }
+        note: { type: string }
+        forceAlwaysRelay: { type: string, description: 'Text "true" or "false". A JSON boolean is read as false.' }
+        rdpPort: { type: string }
+        rdpUsername: { type: string }
+        loginName: { type: string }
+        device_group_name: { type: string }
+        same_server: { type: boolean }
+    Tag: { type: object, required: [name, color], properties: { name: { type: string }, color: { type: integer } } }
+    Sysinfo:
+      type: object
+      required: [id, uuid, version, os, hostname, cpu, memory]
+      properties:
+        id: { type: string }
+        uuid: { type: string, description: Base64. }
+        version: { type: string }
+        os: { type: string }
+        hostname: { type: string }
+        username: { type: string }
+        cpu: { type: string }
+        memory: { type: string }
+    Deployment:
+      type: object
+      required: [id, uuid, pk]
+      properties:
+        id: { type: string }
+        uuid: { type: string, description: Base64. }
+        pk: { type: string, description: Base64 of the public key of the device. Sending it proves nothing. }
+    Assignment:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        uuid: { type: string, description: Base64. When sent, it must match the recorded device. }
+        user_name: { type: string, description: New owner. }
+        device_group_name: { type: string }
+        address_book_name: { type: string, description: A shared address book. }
+        address_book_tag: { type: string, description: Added to the tags of the entry. }
+        address_book_alias: { type: string }
+        address_book_note: { type: string }
+        address_book_password: { type: string, description: Not supported. }
+        strategy_name: { type: string, description: Not supported. }
+        note: { type: string, description: Not supported. }
+        device_username: { type: string, description: Not supported. }
+        device_name: { type: string, description: Not supported. }
+    Heartbeat:
+      type: object
+      required: [id, uuid, ver]
+      properties:
+        id: { type: string }
+        uuid: { type: string }
+        ver: { type: integer, description: Numeric client version. }
+        conns: { type: array, items: { type: integer }, description: Present only while connections are open. }
+        modified_at: { type: integer, description: Last strategy timestamp the client stored. }
+    HeartbeatReply:
+      type: object
+      properties:
+        sysinfo: { description: Any value makes the client upload sysinfo again. }
+        disconnect: { type: array, items: { type: integer }, description: Connection ids to close. }
+        modified_at: { type: integer }
+        strategy:
+          type: object
+          required: [config_options]
+          properties:
+            config_options:
+              type: object
+              additionalProperties: { type: string }
+              description: The client drops options on its blocked list. An empty value removes the option.
