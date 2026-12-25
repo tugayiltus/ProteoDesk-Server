@@ -1,0 +1,20 @@
+{
+  "comment": "Synthetic data only.",
+  "sysinfo_ver": "sim-1",
+  "providers": ["Company"],
+  "registered_devices": {"100000001": "dXVpZC1zeW50aGV0aWMtMQ=="},
+  "api_tokens": {
+    "synthetic-enroll-token": {"scopes": ["enroll"], "seconds": 3600},
+    "synthetic-assign-token": {"scopes": ["assign", "address_books"], "seconds": 3600},
+    "synthetic-expired-token": {"scopes": ["enroll", "assign", "address_books"], "seconds": 0}
+  },
+  "users": {
+    "alice": {"password": "synthetic-a-password", "devices": 101, "book": true, "shared_book_rule": 2},
+    "bob": {"password": "synthetic-b-password", "devices": 100, "book": false, "shared_book_rule": 1},
+    "carol": {"password": "synthetic-c-password", "devices": 0, "book": false},
+    "dora": {"password": "synthetic-d-password", "devices": 1, "disabled": true},
+    "erin": {"password": "synthetic-e-password", "devices": 1, "session_seconds": 0},
+    "mail": {"password": "synthetic-m-password", "devices": 0, "next_step": "email_check"},
+    "totp": {"password": "synthetic-t-password", "devices": 0, "next_step": "tfa_check"}
+  }
+}
