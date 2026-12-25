@@ -1,8 +1,8 @@
 //! File events, alarms, the scope of the logs and their files (ADR-0015).
 
 mod common;
-
-use std::time::Duration;
+#[path = "common/overlap.rs"]
+mod overlap;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -273,9 +273,7 @@ async fn parallel_alarms_are_all_counted(pool: PgPool) {
         .execute(&mut *first)
         .await
         .unwrap();
-    let (report, wait) = (alarm("ben", 3), Duration::from_millis(500));
-    assert!(tokio::time::timeout(wait, w.send("alarm", &report)).await.is_err());
-    first.rollback().await.unwrap();
+    overlap::after(&w.pool, first, w.send("alarm", &alarm("ben", 3))).await;
 
     // Only the latest reports are remembered, so that a row does not grow for ever.
     for _ in 0..105 {

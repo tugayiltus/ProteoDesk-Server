@@ -3,6 +3,8 @@
 mod common;
 #[path = "common/keys.rs"]
 mod keys;
+#[path = "common/overlap.rs"]
+mod overlap;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -418,11 +420,7 @@ async fn a_password_that_arrives_while_saving_is_switched_off_is_not_kept(pool: 
         .await
         .unwrap();
     let update = team.ada.update(&team.book, json!({ "id": DEVICE, "password": FOR_DEVICE }));
-    let commit = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        change.commit().await.unwrap();
-    };
-    let (status, ()) = tokio::join!(update, commit);
+    let status = overlap::after(&pool, change, update).await;
     assert_eq!((status, count(&pool).await), (StatusCode::OK, 0));
 }
 

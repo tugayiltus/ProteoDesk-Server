@@ -1,6 +1,8 @@
 //! User groups, device groups and administrative rights: two groups and three accounts.
 
 mod common;
+#[path = "common/overlap.rs"]
+mod overlap;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -617,6 +619,22 @@ async fn assigning_devices_while_their_group_is_deleted_does_not_fail(pool: PgPo
             assert!(matches!(status, StatusCode::OK | StatusCode::NOT_FOUND), "round {round}: {status}");
         }
     }
+}
+
+#[sqlx::test]
+async fn assigning_a_device_waits_for_a_change_of_the_group(pool: PgPool) {
+    let w = world(&pool).await;
+    let ada_pc = device(&pool, "ada").await;
+    let group = create(&w.root, "/device-groups", json!({ "name": "Old" })).await;
+    // The device is in the group already, so that nothing but the lock of the group makes the request wait.
+    assert_eq!(assign(&w.root, &ada_pc, json!(group)).await, StatusCode::OK);
+    let mut change = pool.begin().await.unwrap();
+    sqlx::query("SELECT FROM device_groups WHERE name = 'Old' FOR UPDATE")
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    let assigned = overlap::after(&pool, change, assign(&w.root, &ada_pc, json!(group))).await;
+    assert_eq!(assigned, StatusCode::OK);
 }
 
 #[sqlx::test]
