@@ -103,7 +103,7 @@ test("a manager does not see names outside the own groups", async ({ page, brows
   repeatEachIndex,
 }) => {
   const suffix = `${project.name}-${repeatEachIndex}`;
-  const [manager, hidden, book] = [`jan-${suffix}`, `kim-${suffix}`, `Vault-${suffix}`];
+  const [manager, hidden, book] = [`manager-${suffix}`, `hidden-${suffix}`, `Vault-${suffix}`];
   await addClient(request, manager);
   await addClient(request, hidden);
   await signIn(page, ADMIN);
