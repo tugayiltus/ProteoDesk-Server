@@ -47,6 +47,8 @@ type_marker() { # prints session | none
     if [ "$(in_target cat /tmp/typed || true)" = ok ]; then echo session; return; fi
     sleep 2
   done
+  shot typing-failed
+  in_target import -window root /tmp/case.png && compose cp "target:/tmp/case.png" "$OUT/typing-failed-target.png" >/dev/null 2>&1
   echo none
 }
 path_type() { ui_log | grep -oE '(TCP punch|Relay|UDP|IPv6|WebRTC|Local)[A-Za-z ]* secure_connection ok' | tail -1 || true; }
@@ -72,7 +74,7 @@ case_wrong-key() {
   refusal wrong-key "$PASSWORD"
   in_controller rustdesk --option key "$key"
 }
-case_restart() { recreate_hbbs N; compose restart hbbs hbbr >/dev/null 2>&1; connect "$PASSWORD"; report server-restart session "$(type_marker)" "$(path_type); $WAITED"; }
+case_restart() { recreate_hbbs N; compose restart hbbs hbbr >/dev/null 2>&1; connect "$PASSWORD"; local r; r=$(type_marker); shot server-restart; report server-restart session "$r" "$(path_type); $WAITED"; }
 case_offline() {
   compose stop -t 2 target >/dev/null 2>&1; sleep 31 # hbbs REG_TIMEOUT is 30 s
   launch "$PASSWORD"; sleep 6; shot offline

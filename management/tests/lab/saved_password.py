@@ -1,7 +1,9 @@
 """Connect with a device password from an address book, in the window of the stock client.
 
-Run after lab.sh up and configure.sh: [PICTURES=folder] management.sh python3 saved_password.py
+Run after lab.sh up, configure.sh and build-hbbs.sh: [PICTURES=folder] management.sh python3 saved_password.py
 A session counts only when text typed in the window of the controller creates a file on the target.
+The stock hbbs does not answer the key exchange of a client that is signed in, so the check needs the hbbs of this
+repository with admission, and a target that the account may connect to.
 """
 import base64
 import hashlib
@@ -11,7 +13,7 @@ import sys
 import time
 import urllib.request
 
-from admission import CONTROLLER, PASSWORD, SEED, TARGET, client_log, close, logins, sh, sign_in, types, wait
+from admission import CONTROLLER, PASSWORD, SEED, TARGET, close, hbbs, logins, sh, sign_in, types, wait
 from enroll import Console, check, failures, rustdesk
 from window import ADDRESS_BOOK, click, picture, window
 
@@ -62,10 +64,21 @@ def connect(step: str, book: tuple[int, int]) -> bool:
     return typed and logins() > before
 
 
+def reason() -> str:
+    """What the client says about its last connection."""
+    lines = sh(CONTROLLER, "cat /root/.local/share/logs/RustDesk/rustdesk_rCURRENT.log").splitlines()
+    return next((line.split("] ")[-1] for line in reversed(lines) if "Connection closed" in line or "secure_connection" in line), "no connection")
+
+
 def main() -> int:
     target = rustdesk(TARGET, "--get-id")[1].splitlines()[-1]
-    sign_in(CONTROLLER, "alice")
     alice, console = Client("alice"), Console(os.environ["API_URL"])
+    token = console.call("POST", "/tokens", {"name": "Lab saved passwords", "scopes": ["enroll", "assign"], "days": 1})["token"]
+    for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "alice"]):
+        code, text = rustdesk(TARGET, *arguments)
+        check(f"the target runs {arguments[0]}", code == 0, text.splitlines()[-1:])
+    hbbs()
+    sign_in(CONTROLLER, "alice")
     shared = alice.call("POST", "/ab/shared/profiles?current=1&pageSize=100")["data"][0]["guid"]
     personal = alice.call("POST", "/ab/personal")["guid"]
     for book in (shared, personal):
@@ -74,19 +87,19 @@ def main() -> int:
         alice.call("DELETE", f"/ab/peer/{book}", [peer["id"] for peer in peers])
 
     alice.call("POST", f"/ab/peer/add/{shared}", {"id": target, "alias": "Target", "password": PASSWORD})
-    check("the password of the device goes before the one of the book", connect("device", SECOND_BOOK), client_log(CONTROLLER)[-300:])
+    check("the password of the device goes before the one of the book", connect("device", SECOND_BOOK), reason())
 
     alice.call("PUT", f"/ab/peer/update/{shared}", {"id": target, "password": ""})
-    check("a wrong password of the book opens no session", not connect("wrong", SECOND_BOOK), "")
+    check("a wrong password of the book opens no session", not connect("wrong", SECOND_BOOK), reason())
     console.call("PUT", f"/address-books/{shared}/password", {"password": PASSWORD})
-    check("the password of the book opens a device without its own", connect("book", SECOND_BOOK), client_log(CONTROLLER)[-300:])
+    check("the password of the book opens a device without its own", connect("book", SECOND_BOOK), reason())
 
     salt = sh(TARGET, "sed -n \"s/^salt = '\\(.*\\)'/\\1/p\" /root/.config/rustdesk/RustDesk.toml")
     known = base64.b64encode(hashlib.sha256((PASSWORD + salt).encode()).digest()).decode()
     alice.call("POST", f"/ab/peer/add/{personal}", {"id": target, "alias": "Target"})
-    check("without a saved password there is no session", not connect("none", FIRST_BOOK), "")
+    check("without a saved password there is no session", not connect("none", FIRST_BOOK), reason())
     alice.call("PUT", f"/ab/peer/update/{personal}", {"id": target, "hash": known})
-    check("the personal book opens the device", connect("personal", FIRST_BOOK), client_log(CONTROLLER)[-300:])
+    check("the personal book opens the device", connect("personal", FIRST_BOOK), reason())
     close(CONTROLLER)
     return 1 if failures else 0
 

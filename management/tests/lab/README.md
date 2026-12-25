@@ -20,7 +20,7 @@ The checks below need the real management service. `management.sh` starts it wit
 | `./management.sh python3 saved_password.py` | Sessions with a device password from an address book |
 | `./management.sh python3 admission.py [case ...]` | Allowed and refused connections. Cases: baseline, owner, refused, role, device, together, outage |
 
-`admission.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it.
+`admission.py`, `saved_password.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it.
 
 ## Not tested here
 
