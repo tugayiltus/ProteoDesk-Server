@@ -289,7 +289,31 @@ const DEVICE_IDS = z.object({
   former: z.array(z.string()),
   changes: z.array(ID_CHANGE),
 });
-const ADDRESS_BOOK = NAMED.extend({ owner: z.string(), entries: z.number(), shares: z.number() });
+const ADDRESS_BOOK = NAMED.extend({
+  owner: z.string(),
+  entries: z.number(),
+  shares: z.number(),
+  saved_passwords: z.number(),
+  /** Those that accounts without access have got. */
+  known_passwords: z.number(),
+});
+const SAVED_PASSWORDS = z.object({
+  personal: z.boolean(),
+  shared: z.boolean(),
+  personal_saved: z.number(),
+  shared_saved: z.number(),
+  /** Whether the service has a key to save them with. */
+  available: z.boolean(),
+});
+const BOOK_PASSWORD = z.object({
+  /** Null for the password of the whole book. */
+  device: z.string().nullable(),
+  alias: z.string(),
+  changed_at: z.string(),
+  known_by: z.array(z.string()),
+  /** How many more accounts know it, whose names this administrator may not see. */
+  known_by_others: z.number(),
+});
 /** What a share allows, in the words of the API and of the console. */
 export const RULES = { read: "Read", write: "Read and write", full: "Full control" } as const;
 const RULE = z.enum(["read", "write", "full"]);
@@ -583,6 +607,12 @@ export const api = {
   changeAddressBook: (id: string, change: { name: string } | { owner: string }) =>
     call("PATCH", `/address-books/${id}`, change),
   deleteAddressBook: (id: string) => call("DELETE", `/address-books/${id}`),
+  savedPasswords: async () => SAVED_PASSWORDS.parse(await call("GET", "/saved-passwords")),
+  allowSavedPasswords: (input: { personal: boolean; shared: boolean; delete_saved: boolean }) =>
+    call("PUT", "/saved-passwords", input),
+  bookPasswords: (id: string, page: number) => readPage(`/address-books/${id}/passwords`, BOOK_PASSWORD, page),
+  setBookPassword: (id: string, password: string) => call("PUT", `/address-books/${id}/password`, { password }),
+  removeBookPassword: (id: string) => call("DELETE", `/address-books/${id}/password`),
   shares: (id: string, page: number) => readPage(`/address-books/${id}/shares`, SHARE, page),
   addShare: (id: string, target: ShareTarget) =>
     call("PUT", `/address-books/${id}/shares`, { ...target, rule: "read" }),

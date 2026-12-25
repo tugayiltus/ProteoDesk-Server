@@ -273,11 +273,16 @@ fn in_other_group(right: &str) -> String {
     )
 }
 
+/// Accounts whose name the viewer `$1` may know, with the rights `$2` of `member_rights`. NULL stands for a global administrator.
+pub fn in_view() -> String {
+    format!("({IN_SCOPE} OR u.id IN (SELECT user_id FROM visible_users WHERE viewer_id = $1))")
+}
+
 /// Finds an account by its exact user name, if `viewer` can see it. NULL stands for a global administrator.
 pub async fn visible(connection: &mut PgConnection, viewer: Option<Uuid>, username: &str) -> sqlx::Result<Option<(Uuid, String)>> {
     sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT u.id, u.username FROM users u WHERE u.username = $3 AND ({IN_SCOPE} \
-         OR u.id IN (SELECT user_id FROM visible_users WHERE viewer_id = $1)) FOR KEY SHARE OF u"
+        "SELECT u.id, u.username FROM users u WHERE u.username = $3 AND {} FOR KEY SHARE OF u",
+        in_view()
     )))
     .bind(viewer)
     .bind(member_rights())

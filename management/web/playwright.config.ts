@@ -1,6 +1,13 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const ALONE = ["setup.spec.ts", "mail.spec.ts", "openid.spec.ts", "directory.spec.ts", "sign-in-rules.spec.ts"];
+const ALONE = [
+  "setup.spec.ts",
+  "mail.spec.ts",
+  "openid.spec.ts",
+  "directory.spec.ts",
+  "saved-passwords.spec.ts",
+  "sign-in-rules.spec.ts",
+];
 
 // tools/check-web.sh starts the service and the web server, and sets CONSOLE_URL and SETUP_CODE.
 export default defineConfig({
@@ -39,11 +46,18 @@ export default defineConfig({
       dependencies: ["openid"],
       use: devices["Desktop Chrome"],
     },
+    // Allows saved passwords for the whole service.
+    {
+      name: "saved-passwords",
+      testMatch: "saved-passwords.spec.ts",
+      dependencies: ["directory"],
+      use: devices["Desktop Chrome"],
+    },
     // Changes the rules for every account, so nothing else may run at the same time.
     {
       name: "sign-in-rules",
       testMatch: "sign-in-rules.spec.ts",
-      dependencies: ["directory"],
+      dependencies: ["saved-passwords"],
       use: devices["Desktop Chrome"],
     },
   ],

@@ -11,7 +11,10 @@ use crate::accounts::{User, printable_name};
 use crate::client::{Caller, ClientPage};
 use crate::devices::{MAX_ID_BYTES, usable};
 use crate::http::{ApiError, Input};
+use crate::saved_passwords::{self, Sent};
+use crate::second_factor::Keys;
 use crate::shared_books::Rule;
+use crate::vault::Kind;
 
 const MAX_TEXT_CHARS: usize = 1000;
 /// ARGB, a neutral grey. People can change it in the client.
@@ -41,23 +44,42 @@ pub async fn personal(caller: Caller, State(pool): State<PgPool>) -> Result<Json
     Ok(Json(json!({ "guid": guid })))
 }
 
-pub async fn shared(caller: Caller, State(pool): State<PgPool>, ClientPage(page): ClientPage) -> Result<Json<Value>, ApiError> {
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM address_book_access WHERE user_id = $1 AND shared")
+pub async fn shared(caller: Caller, keys: Keys, State(pool): State<PgPool>, ClientPage(page): ClientPage) -> Result<Json<Value>, ApiError> {
+    let mut transaction = pool.begin().await?;
+    // As in `lock`, for all books of the user and always in the same order.
+    let locked: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM address_books WHERE id IN (SELECT book_id FROM address_book_access WHERE user_id = $1 AND shared) ORDER BY id FOR SHARE",
+    )
+    .bind(caller.user.id)
+    .fetch_all(&mut *transaction)
+    .await?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM address_book_access WHERE user_id = $1 AND shared AND book_id = ANY($2)")
         .bind(caller.user.id)
-        .fetch_one(&pool)
+        .bind(&locked)
+        .fetch_one(&mut *transaction)
         .await?;
     let books: Vec<(Uuid, String, String, i16)> = sqlx::query_as(
         "SELECT b.id, b.name, u.username, a.rule FROM address_book_access a JOIN address_books b ON b.id = a.book_id \
-         JOIN users u ON u.id = b.owner_id WHERE a.user_id = $1 AND a.shared ORDER BY lower(b.name) LIMIT $2 OFFSET $3",
+         JOIN users u ON u.id = b.owner_id WHERE a.user_id = $1 AND a.shared AND b.id = ANY($4) ORDER BY lower(b.name) LIMIT $2 OFFSET $3",
     )
     .bind(caller.user.id)
     .bind(page.limit)
     .bind(page.offset)
-    .fetch_all(&pool)
+    .bind(&locked)
+    .fetch_all(&mut *transaction)
     .await?;
+    let ids: Vec<Uuid> = books.iter().map(|book| book.0).collect();
+    let passwords = saved_passwords::read(&mut transaction, &keys, &caller.user, Kind::Book, &ids).await?;
+    transaction.commit().await?;
     let data: Vec<Value> = books
         .iter()
-        .map(|(guid, name, owner, rule)| json!({ "guid": guid, "name": name, "owner": owner, "rule": rule }))
+        .map(|(guid, name, owner, rule)| {
+            let mut book = json!({ "guid": guid, "name": name, "owner": owner, "rule": rule });
+            if let Some(password) = passwords.get(guid) {
+                book["info"] = json!({ "password": password });
+            }
+            book
+        })
         .collect();
     Ok(Json(json!({ "total": total, "data": data })))
 }
@@ -100,9 +122,16 @@ struct Entry {
     platform: String,
     note: String,
     tags: Vec<String>,
+    secret_id: Uuid,
 }
 
-pub async fn peers(caller: Caller, State(pool): State<PgPool>, ClientPage(page): ClientPage, Query(query): Query<BookQuery>) -> Result<Json<Value>, ApiError> {
+pub async fn peers(
+    caller: Caller,
+    keys: Keys,
+    State(pool): State<PgPool>,
+    ClientPage(page): ClientPage,
+    Query(query): Query<BookQuery>,
+) -> Result<Json<Value>, ApiError> {
     let (mut transaction, book) = lock(&pool, &caller.user, &query.ab, Rule::Read).await?;
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM address_book_peers WHERE book_id = $1")
         .bind(book)
@@ -114,10 +143,18 @@ pub async fn peers(caller: Caller, State(pool): State<PgPool>, ClientPage(page):
         .bind(page.offset)
         .fetch_all(&mut *transaction)
         .await?;
+    let secrets: Vec<Uuid> = entries.iter().map(|entry| entry.secret_id).collect();
+    let passwords = saved_passwords::read(&mut transaction, &keys, &caller.user, Kind::BookEntry, &secrets).await?;
+    let is_shared: bool = sqlx::query_scalar("SELECT name IS NOT NULL FROM address_books WHERE id = $1")
+        .bind(book)
+        .fetch_one(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    let password_field = if is_shared { "password" } else { "hash" };
     let data: Vec<Value> = entries
         .iter()
         .map(|entry| {
-            json!({
+            let mut data = json!({
                 "id": entry.rustdesk_id,
                 "alias": entry.alias,
                 "username": entry.username,
@@ -125,14 +162,17 @@ pub async fn peers(caller: Caller, State(pool): State<PgPool>, ClientPage(page):
                 "platform": entry.platform,
                 "note": entry.note,
                 "tags": entry.tags,
-            })
+            });
+            if let Some(password) = passwords.get(&entry.secret_id) {
+                data[password_field] = json!(password);
+            }
+            data
         })
         .collect();
     Ok(Json(json!({ "total": total, "data": data })))
 }
 
-/// A new entry, or the changed fields of an existing one. Other fields, such as a
-/// password hash, are ignored.
+/// A new entry, or the changed fields of an existing one. Other fields are ignored.
 #[derive(Deserialize)]
 pub struct EntryInput {
     id: String,
@@ -142,9 +182,11 @@ pub struct EntryInput {
     platform: Option<String>,
     note: Option<String>,
     tags: Option<Vec<String>>,
+    #[serde(flatten)]
+    secret: Sent,
 }
 
-fn storable(text: &str) -> bool {
+pub fn storable(text: &str) -> bool {
     text.chars().count() <= MAX_TEXT_CHARS && !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
@@ -230,6 +272,7 @@ pub async fn assign(connection: &mut PgConnection, book: &str, entry: &Assigned<
 
 pub async fn add_peer(
     caller: Caller,
+    keys: Keys,
     State(pool): State<PgPool>,
     limit: Option<Extension<EntryLimit>>,
     Path(guid): Path<String>,
@@ -240,17 +283,23 @@ pub async fn add_peer(
     if !insert(&mut transaction, book, &entry.id, limit.map(|Extension(limit)| limit)).await? {
         return Err(ApiError::Conflict("This ID is already in the address book"));
     }
-    store(transaction, book, &entry).await
+    store(transaction, &keys, &caller.user, book, &entry).await
 }
 
-pub async fn update_peer(caller: Caller, State(pool): State<PgPool>, Path(guid): Path<String>, Input(entry): Input<EntryInput>) -> Result<(), ApiError> {
+pub async fn update_peer(
+    caller: Caller,
+    keys: Keys,
+    State(pool): State<PgPool>,
+    Path(guid): Path<String>,
+    Input(entry): Input<EntryInput>,
+) -> Result<(), ApiError> {
     entry.check()?;
     let (transaction, book) = lock(&pool, &caller.user, &guid, Rule::Write).await?;
-    store(transaction, book, &entry).await
+    store(transaction, &keys, &caller.user, book, &entry).await
 }
 
 /// Writes the sent fields of an existing entry and commits. Tags unknown to the book are dropped.
-async fn store(mut transaction: Transaction<'static, Postgres>, book: Uuid, entry: &EntryInput) -> Result<(), ApiError> {
+async fn store(mut transaction: Transaction<'static, Postgres>, keys: &Keys, user: &User, book: Uuid, entry: &EntryInput) -> Result<(), ApiError> {
     let updated = sqlx::query(
         "UPDATE address_book_peers SET alias = COALESCE($3, alias), username = COALESCE($4, username), \
          hostname = COALESCE($5, hostname), platform = COALESCE($6, platform), note = COALESCE($7, note), \
@@ -271,6 +320,7 @@ async fn store(mut transaction: Transaction<'static, Postgres>, book: Uuid, entr
     if updated.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
+    saved_passwords::save(&mut transaction, keys, user, book, &entry.id, &entry.secret).await?;
     Ok(transaction.commit().await?)
 }
 
@@ -279,6 +329,7 @@ pub async fn delete_peers(caller: Caller, State(pool): State<PgPool>, Path(guid)
         return Err(ApiError::BadRequest("The list has an ID that cannot exist"));
     }
     let (mut transaction, book) = lock(&pool, &caller.user, &guid, Rule::Write).await?;
+    saved_passwords::record_removal(&mut transaction, &caller.user, book, &ids).await?;
     sqlx::query("DELETE FROM address_book_peers WHERE book_id = $1 AND rustdesk_id = ANY($2)")
         .bind(book)
         .bind(&ids)

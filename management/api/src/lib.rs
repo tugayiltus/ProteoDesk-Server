@@ -23,6 +23,7 @@ mod notes;
 mod openid;
 mod providers;
 pub mod retention;
+mod saved_passwords;
 mod second_factor;
 mod secrets;
 mod sessions;
@@ -121,6 +122,12 @@ pub fn router(pool: PgPool) -> Router {
         .route("/devices/{id}", patch(devices::update))
         .route("/address-books", get(shared_books::list).post(shared_books::create))
         .route("/address-books/{id}", patch(shared_books::update).delete(shared_books::remove))
+        .route("/address-books/{id}/passwords", get(saved_passwords::list))
+        .route(
+            "/address-books/{id}/password",
+            put(saved_passwords::set_for_book).delete(saved_passwords::remove_for_book),
+        )
+        .route("/saved-passwords", get(saved_passwords::settings).put(saved_passwords::set_settings))
         .route("/address-books/{id}/shares", get(shared_books::shares).put(shared_books::share))
         .route(
             "/address-books/{id}/shares/{share}",
