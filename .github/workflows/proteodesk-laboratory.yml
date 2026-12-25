@@ -1,0 +1,112 @@
+name: proteodesk-laboratory
+
+# Stock clients in containers against the servers and the management service. Slow, so it runs at night and by hand.
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [proteodesk/develop]
+    paths:
+      - management/tests/lab/**
+      - .github/workflows/proteodesk-laboratory.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+jobs:
+  hbbs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - id: key
+        env:
+          KEY: laboratory-hbbs-${{ hashFiles('Cargo.*', 'build.rs', 'src/**', 'libs/**', 'management/tests/lab/build-hbbs.sh') }}
+        run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/hbbs
+          key: ${{ steps.key.outputs.key }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: management/tests/lab/build-hbbs.sh
+
+  laboratory:
+    needs: hbbs
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04-arm # The pinned client package and images are arm64.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: sessions
+            command: ./cases.sh direct relay restart wrong-password wrong-key offline no-internet
+          - name: sessions-changed-hbbs
+            command: LAB_HBBS=1 ./cases.sh direct relay restart wrong-password wrong-key offline no-internet
+          - name: enrollment
+            command: ./management.sh python3 enroll.py
+          - name: second-factor
+            command: ./management.sh python3 second_factor.py app && ./management.sh python3 second_factor.py email
+          - name: keycloak
+            command: ./management.sh python3 keycloak.py
+          - name: directory
+            command: ./management.sh python3 directory.py
+          - name: saved-password
+            command: ./management.sh python3 saved_password.py
+          - name: admission
+            command: ./management.sh python3 admission.py
+    env:
+      LAB_OUT: ${{ github.workspace }}/management/tests/lab/target/results
+      PICTURES: ${{ github.workspace }}/management/tests/lab/target/results
+    defaults:
+      run:
+        shell: bash # Repeated, because these defaults replace the ones of the workflow.
+        working-directory: management/tests/lab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            management/api/target
+          key: laboratory-service-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('management/api/Cargo.lock') }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/hbbs
+          key: ${{ needs.hbbs.outputs.key }}
+          fail-on-cache-miss: true
+      - run: mkdir -p "$LAB_OUT"
+      - run: ./lab.sh up
+      - run: ./configure.sh
+      - run: (${{ matrix.command }}) 2>&1 | tee "$LAB_OUT/output.log"
+      - if: failure()
+        run: ./lab.sh logs "$LAB_OUT"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: laboratory-${{ matrix.name }}
+          path: ${{ env.LAB_OUT }}

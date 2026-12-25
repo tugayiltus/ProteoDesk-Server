@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Run session cases against two stock clients in the disposable laboratory.
+# Usage: cases.sh [case ...]   (default: direct)
+# LAB_HBBS=1 uses the changed hbbs (hbbs.yaml), LAB_OUT names another folder for the results.
+# A session counts as working only if text typed in the controller window
+# creates a file on the target.
+set -euo pipefail
+LAB="$(cd "$(dirname "$0")" && pwd)"
+OUT="${LAB_OUT:-$LAB/target/results}"
+PASSWORD=lab-Synthetic-1
+WRONG_KEY="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+UI_LOG=/root/.local/share/logs/RustDesk/flutter_ffi/rustdesk_rCURRENT.log
+export LAB_ALWAYS_USE_RELAY=N
+mkdir -p "$OUT"
+compose() { docker compose -f "$LAB/compose.yaml" ${LAB_HBBS:+-f "$LAB/hbbs.yaml"} "$@"; }
+in_controller() { compose exec -T controller "$@" 2>/dev/null; }
+in_target() { compose exec -T target "$@" 2>/dev/null; }
+failures=0
+report() { # name expected actual detail
+  local verdict=PASS
+  [ "$2" = "$3" ] || { verdict=FAIL; failures=$((failures + 1)); }
+  echo "$verdict | $1 | expected=$2 | actual=$3 | $4" | tee -a "$OUT/session-cases.txt"
+}
+# The target starts its video service only after a successful login.
+video_starts() { in_target sh -c 'cat /root/.local/share/logs/RustDesk/server/*.log | grep -c "initial quality"' || true; }
+ui_log() { in_controller cat "$UI_LOG" || true; } # a new file per client process
+launch() { # password
+  in_controller pkill -f 'rustdesk --connect' || true
+  sleep 1
+  in_target rm -f /tmp/typed || true
+  compose exec -d controller sh -c "rustdesk --connect $TARGET_ID --password '$1' >/tmp/connect.log 2>&1"
+}
+# hbbs reports a peer as offline after a restart until its next heartbeat.
+connect() { # password
+  local started=$SECONDS i
+  for i in 1 2 3 4 5 6 7 8; do
+    launch "$1"; sleep 5
+    ui_log | grep -q 'desktop is offline' || break
+  done
+  WAITED="ready after $((SECONDS - started))s, attempts=$i"
+}
+type_marker() { # prints session | none
+  local i
+  for i in 1 2 3 4 5; do
+    in_controller sh -c 'w=$(xdotool search --onlyvisible --name "Remote Desktop" | head -1); [ -n "$w" ] && xdotool windowactivate $w mousemove 250 200 click 1 && sleep 0.5 && xdotool type --delay 80 "echo ok > /tmp/typed" && xdotool key Return' || true
+    sleep 1
+    if [ "$(in_target cat /tmp/typed || true)" = ok ]; then echo session; return; fi
+    sleep 2
+  done
+  shot typing-failed
+  in_target import -window root /tmp/case.png && compose cp "target:/tmp/case.png" "$OUT/typing-failed-target.png" >/dev/null 2>&1
+  echo none
+}
+path_type() { ui_log | grep -oE '(TCP punch|Relay|UDP|IPv6|WebRTC|Local)[A-Za-z ]* secure_connection ok' | tail -1 || true; }
+shot() { in_controller import -window root /tmp/case.png && compose cp "controller:/tmp/case.png" "$OUT/$1.png" >/dev/null 2>&1; }
+recreate_hbbs() { LAB_ALWAYS_USE_RELAY="$1" compose up -d --no-build --no-deps hbbs >/dev/null 2>&1; }
+# A refusal means: no login on the target, with the reason shown by the client.
+refusal() { # name password
+  local before after result=refused
+  before="$(video_starts)"; launch "$2"; sleep 10; shot "$1"; after="$(video_starts)"
+  [ "$before" = "$after" ] || result=session
+  report "$1" refused "$result" "$(ui_log | grep -iE 'mismatch|offline|wrong|Connection closed' | tail -1 | sed -E 's/.*\] //' | cut -c1-140)"
+}
+
+case_direct() { connect "$PASSWORD"; local r; r=$(type_marker); shot direct; report direct session "$r" "$(path_type); $WAITED"; }
+case_relay() {
+  recreate_hbbs Y; connect "$PASSWORD"; local r; r=$(type_marker); shot relay
+  report relay session "$r" "$(path_type); $WAITED; hbbr: $(compose logs --since 90s hbbr | grep -ciE 'pair|relay') lines"
+}
+case_wrong-password() { refusal wrong-password wrong-password; }
+case_wrong-key() {
+  local key; key="$(in_controller rustdesk --option key | tail -1)"
+  in_controller rustdesk --option key "$WRONG_KEY"; sleep 1
+  refusal wrong-key "$PASSWORD"
+  in_controller rustdesk --option key "$key"
+}
+case_restart() { recreate_hbbs N; compose restart hbbs hbbr >/dev/null 2>&1; connect "$PASSWORD"; local r; r=$(type_marker); shot server-restart; report server-restart session "$r" "$(path_type); $WAITED"; }
+case_offline() {
+  compose stop -t 2 target >/dev/null 2>&1; sleep 31 # hbbs REG_TIMEOUT is 30 s
+  launch "$PASSWORD"; sleep 6; shot offline
+  local r=unknown; ui_log | grep -q 'desktop is offline' && r=refused
+  report offline-peer refused "$r" "$(ui_log | grep 'is offline' | tail -1 | sed -E 's/.*\] //')"
+  compose start target >/dev/null 2>&1
+}
+case_no-internet() {
+  local r=blocked
+  if in_controller nc -z -w 3 1.1.1.1 443; then r=reachable; fi
+  report no-internet blocked "$r" "outbound TCP to a public address from the controller"
+}
+
+TARGET_ID="$(in_target rustdesk --get-id | tail -1)"
+echo "# run $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$OUT/session-cases.txt"
+for c in "${@:-direct}"; do "case_$c"; done
+exit "$((failures > 0))"

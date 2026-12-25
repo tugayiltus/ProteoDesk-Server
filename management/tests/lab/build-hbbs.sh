@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Build the hbbs of this repository as a static Linux program for the laboratory: target/hbbs/hbbs. The source is mounted read-only.
+set -euo pipefail
+LAB="$(cd "$(dirname "$0")" && pwd)"
+SOURCE="$(cd "$LAB/../../.." && pwd)"
+IMAGE=rust@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32
+mkdir -p "$LAB/target/hbbs"
+docker run --rm --cpus 3 --memory 3g \
+  -v "$SOURCE:/source:ro" -v "$LAB/target/hbbs:/out" \
+  -v proteodesk-lab-cargo:/usr/local/cargo/registry -v proteodesk-lab-cargo-git:/usr/local/cargo/git -v proteodesk-lab-target:/target \
+  -e OPENSSL_STATIC=1 -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_LTO=off -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 -e CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
+  "$IMAGE" sh -euc '
+    apk add --quiet --no-progress musl-dev make pkgconf git openssl-dev openssl-libs-static
+    # gen_version writes into the source folder.
+    mkdir /build && cd /source && tar -c --exclude=./management --exclude=./.git --exclude=./target . | tar -x -C /build
+    cd /build && cargo build --locked --release -p hbbs --bin hbbs
+    cp /target/release/hbbs /out/hbbs'
+file "$LAB/target/hbbs/hbbs"
