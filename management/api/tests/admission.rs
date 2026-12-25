@@ -1,6 +1,8 @@
 //! Connection admission: every row of contracts/admission.md, control roles and the connection log.
 
 mod common;
+#[path = "common/overlap.rs"]
+mod overlap;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -426,6 +428,35 @@ async fn one_connection_is_one_record(pool: PgPool) {
     let replies = tokio::join!(w.allowed(punch.clone()), w.allowed(punch.clone()), w.allowed(punch.clone()), w.allowed(punch));
     assert_eq!(w.log().await.len(), 1);
     assert_eq!(replies.0["audit_ref"], replies.3["audit_ref"]);
+}
+
+#[sqlx::test]
+async fn a_request_finds_the_record_of_the_one_before_it(pool: PgPool) {
+    let w = world(&pool).await;
+    let punch = question(&w.cem_token, "cem-pc");
+    w.allowed(punch.clone()).await;
+    sqlx::query("UPDATE connections SET decided_at = decided_at - interval '61 seconds'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The same request, which has written its record and is not finished.
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("admission {} cem-pc", w.cem))
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let record: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO connections (id, user_id, username, device_id, rustdesk_id, address, connection_type, transport, allowed, reason, roles, forbidden) \
+         SELECT gen_random_uuid(), user_id, username, device_id, rustdesk_id, address, connection_type, transport, allowed, reason, roles, forbidden \
+         FROM connections RETURNING id",
+    )
+    .fetch_one(&mut *other)
+    .await
+    .unwrap();
+    let reply = overlap::after(&pool, other, w.allowed(punch)).await;
+    assert_eq!(reply["audit_ref"], record.to_string());
+    assert_eq!(w.log().await.len(), 2);
 }
 
 #[sqlx::test]

@@ -530,6 +530,41 @@ async fn a_group_administrator_sees_only_the_names_of_the_group(pool: PgPool) {
     }
 }
 
+/// Eve, who administers a user group and has no access to the book.
+async fn group_administrator(team: &Team) -> Console {
+    let group = team.root.post("/user-groups", json!({ "name": "Support" })).await.body["id"].clone();
+    let eve = add_user(&team.root, "eve").await;
+    let path = format!("/user-groups/{}/rights/{eve}", group.as_str().unwrap());
+    let given = team.root.call(Method::PUT, &path, json!({ "rights": ["view_members"] })).await;
+    assert!(given.status.is_success());
+    browser(&team.root).signed_in("eve", PASSWORD).await
+}
+
+#[sqlx::test]
+async fn a_group_administrator_needs_full_control_to_see_where_a_book_has_passwords(pool: PgPool) {
+    let team = Team::new(&pool).await;
+    let eve = group_administrator(&team).await;
+    assert_eq!(team.set_for_book(FOR_BOOK).await, StatusCode::NO_CONTENT);
+    let path = format!("/address-books/{}/passwords?page=1&page_size=100", team.book);
+    assert_eq!(eve.get(&path).await.status, StatusCode::NOT_FOUND);
+    for (rule, status) in [("write", StatusCode::NOT_FOUND), ("full", StatusCode::OK)] {
+        let share = json!({ "username": "eve", "rule": rule });
+        let shared = team.root.call(Method::PUT, &format!("/address-books/{}/shares", team.book), share).await;
+        assert_eq!(shared.status, StatusCode::NO_CONTENT);
+        assert_eq!(eve.get(&path).await.status, status, "{rule}");
+    }
+    assert_eq!(eve.get(&path).await.body["total"], 1);
+}
+
+#[sqlx::test]
+async fn a_group_administrator_does_not_switch_saving(pool: PgPool) {
+    let team = Team::new(&pool).await;
+    let eve = group_administrator(&team).await;
+    assert_eq!(set(&eve, true, false).await.status, StatusCode::FORBIDDEN);
+    let settings = team.root.get(SETTINGS).await.body;
+    assert_eq!((&settings["personal"], &settings["shared"]), (&json!(true), &json!(true)));
+}
+
 #[sqlx::test]
 async fn a_password_does_not_go_to_someone_who_loses_the_access_meanwhile(pool: PgPool) {
     let team = Team::new(&pool).await;

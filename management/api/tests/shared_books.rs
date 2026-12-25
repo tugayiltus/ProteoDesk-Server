@@ -1,6 +1,8 @@
 //! Shared address books: sharing with accounts, user groups and everyone, limits and simultaneous changes.
 
 mod common;
+#[path = "common/overlap.rs"]
+mod overlap;
 
 use axum::Router;
 use axum::body::Body;
@@ -537,6 +539,24 @@ async fn a_full_book_takes_no_more_entries(pool: PgPool) {
     let unlimited = w.client("ada").await;
     assert_eq!(unlimited.ok(Method::POST, "ab/settings", Value::Null).await["max_peer_one_ab"], 0);
     assert_eq!(unlimited.add(&w.book, "999").await, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn a_change_waits_for_the_one_before_it(pool: PgPool) {
+    let w = world(&pool).await;
+    w.share(json!({ "username": "ada" }), "write").await;
+    let ada = Client::new(&limit_books(w.root.app.clone(), 1), "ada").await;
+    let mut other = pool.begin().await.unwrap();
+    // Weaker than the lock of the service, so that the new entry alone, which refers to the book, would not wait for it.
+    for query in [
+        "SELECT FROM address_books WHERE name = 'Servers' FOR NO KEY UPDATE",
+        "INSERT INTO address_book_peers (book_id, rustdesk_id) SELECT id, '100' FROM address_books WHERE name = 'Servers'",
+    ] {
+        sqlx::query(query).execute(&mut *other).await.unwrap();
+    }
+    let added = overlap::after(&pool, other, ada.add(&w.book, "200")).await;
+    assert_eq!(added, StatusCode::CONFLICT, "the other change took the last place");
+    assert_eq!(ada.entries(&w.book).await["total"], 1);
 }
 
 #[sqlx::test]
