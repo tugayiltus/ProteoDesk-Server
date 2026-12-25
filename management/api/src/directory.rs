@@ -542,25 +542,23 @@ async fn check_once(pool: &PgPool, access: &Access) -> Result<(), ApiError> {
     };
     let users = people_of(pool, &directory).await?;
     let secret = access.password(&mut *pool.acquire().await?, directory.id).await?;
-    let answer = async {
-        let mut reader = tokio::time::timeout(PATIENCE, Reader::connect(access, &directory, &secret)).await??;
-        let mut people = Vec::new();
-        for user in &users {
-            let condition = directory.by_subject(user.subject.as_deref().unwrap_or_default());
-            people.push(tokio::time::timeout(PATIENCE, reader.person(&condition)).await??);
-        }
-        Ok::<_, Trouble>((reader, people))
-    };
-    let (mut reader, people) = answer.await.map_err(Trouble::hidden)?;
-    // Before the groups, so that a group that cannot be read never keeps a session open.
-    for (user, person) in users.iter().zip(&people) {
-        if person.is_none() {
-            set_absent(pool, &directory, user, "not in the directory").await?;
+    let reader = tokio::time::timeout(PATIENCE, Reader::connect(access, &directory, &secret)).await;
+    let mut reader = reader.map_err(Trouble::from).flatten().map_err(Trouble::hidden)?;
+    let mut people = Vec::new();
+    let mut unreadable = None;
+    for user in &users {
+        let condition = directory.by_subject(user.subject.as_deref().unwrap_or_default());
+        let person = tokio::time::timeout(PATIENCE, reader.person(&condition)).await;
+        match person.map_err(Trouble::from).flatten() {
+            Ok(Some(person)) => people.push((user, person)),
+            // At once, so that nothing that cannot be read later keeps a session open.
+            Ok(None) => set_absent(pool, &directory, user, "not in the directory").await?,
+            Err(trouble @ Trouble::NoAccountControl) => unreadable = Some(trouble),
+            Err(trouble) => return Err(trouble.hidden()),
         }
     }
     let mapped = mapped_groups(pool, &directory).await?;
-    for (user, person) in users.iter().zip(&people) {
-        let Some(person) = person else { continue };
+    for (user, person) in people {
         let groups = tokio::time::timeout(PATIENCE, reader.groups(&person.dn, &mapped)).await;
         let groups = groups.map_err(Trouble::from).flatten().map_err(Trouble::hidden)?;
         let mut transaction = pool.begin().await?;
@@ -570,6 +568,10 @@ async fn check_once(pool: &PgPool, access: &Access) -> Result<(), ApiError> {
             set_present(&mut transaction, &user).await?;
         }
         transaction.commit().await?;
+    }
+    // Without everybody it was no complete answer.
+    if let Some(trouble) = unreadable {
+        return Err(trouble.hidden());
     }
     sqlx::query("UPDATE directories SET answered_at = now() WHERE provider_id = $1")
         .bind(directory.id)
