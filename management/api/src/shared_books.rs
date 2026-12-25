@@ -39,16 +39,24 @@ struct Book {
     owner: String,
     entries: i64,
     shares: i64,
+    saved_passwords: i64,
+    /// Those that somebody without access knows.
+    known_passwords: i64,
 }
 
 const BOOK: &str = "SELECT b.id, b.name, u.username AS owner, \
      (SELECT count(*) FROM address_book_peers WHERE book_id = b.id) AS entries, \
-     (SELECT count(*) FROM address_book_shares WHERE book_id = b.id) AS shares \
+     (SELECT count(*) FROM address_book_shares WHERE book_id = b.id) AS shares, \
+     (SELECT count(*) FROM saved_passwords WHERE book_id = b.id) AS saved_passwords, \
+     (SELECT count(DISTINCT (kind, owner)) FROM known_passwords WHERE book_id = b.id) AS known_passwords \
      FROM address_books b JOIN users u ON u.id = b.owner_id";
 
 impl Book {
     fn view(&self) -> Value {
-        json!({ "id": self.id, "name": self.name, "owner": self.owner, "entries": self.entries, "shares": self.shares })
+        json!({
+            "id": self.id, "name": self.name, "owner": self.owner, "entries": self.entries, "shares": self.shares,
+            "saved_passwords": self.saved_passwords, "known_passwords": self.known_passwords,
+        })
     }
 }
 
@@ -61,7 +69,7 @@ fn valid_name(input: &str) -> Result<&str, ApiError> {
 }
 
 /// Locks a shared book that this user may manage and returns its name.
-async fn lock(connection: &mut PgConnection, staff: &Staff, id: Uuid) -> Result<String, ApiError> {
+pub async fn lock(connection: &mut PgConnection, staff: &Staff, id: Uuid) -> Result<String, ApiError> {
     sqlx::query("SELECT FROM address_books WHERE id = $1 FOR UPDATE")
         .bind(id)
         .execute(&mut *connection)

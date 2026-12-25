@@ -83,6 +83,7 @@ type TextFormProps = {
   label: string;
   action: string;
   type?: "password";
+  autoComplete?: string;
   initial?: string;
   send: (text: string) => Promise<unknown>;
   /** Runs after the form is ready for the next text, so that a slow reload never clears what is typed meanwhile. */
@@ -90,7 +91,15 @@ type TextFormProps = {
 };
 
 /** One text and a button, such as a name to add or change. */
-export function TextForm({ label, action, type, initial = "", send, onSent }: TextFormProps) {
+export function TextForm({
+  label,
+  action,
+  type,
+  autoComplete = type ? "current-password" : "off",
+  initial = "",
+  send,
+  onSent,
+}: TextFormProps) {
   // Spaces around a password belong to it.
   const schema = z.object({ text: type ? z.string().min(1, "Enter the password") : required(label.toLowerCase()) });
   const { register, handleSubmit, formState, reset } = useForm({
@@ -109,7 +118,7 @@ export function TextForm({ label, action, type, initial = "", send, onSent }: Te
       <Field
         label={label}
         type={type}
-        autoComplete={type ? "current-password" : "off"}
+        autoComplete={autoComplete}
         readOnly={isPending}
         {...register("text")}
         error={formState.errors.text}

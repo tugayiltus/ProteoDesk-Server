@@ -23,6 +23,10 @@ pub enum Kind {
     Oidc,
     /// The password of the account that searches the directory.
     Directory,
+    /// The device password for a whole shared address book.
+    Book,
+    /// The device password, or its hash, of one entry of an address book.
+    BookEntry,
 }
 
 impl Kind {
@@ -33,6 +37,8 @@ impl Kind {
             Self::Smtp => "smtp",
             Self::Oidc => "oidc",
             Self::Directory => "directory",
+            Self::Book => "book",
+            Self::BookEntry => "book_entry",
         }
     }
 }
@@ -79,14 +85,23 @@ fn seal(key: &Key, kind: &str, owner: Uuid, secret: &[u8]) -> anyhow::Result<Vec
     Ok([nonce.as_ref().as_slice(), &data].concat())
 }
 
-/// Needs no key.
-pub async fn remove(connection: &mut PgConnection, kind: Kind, owner: Uuid) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM sealed_secrets WHERE kind = $1 AND owner = $2")
+/// Tells whether there was one. Needs no key.
+pub async fn remove(connection: &mut PgConnection, kind: Kind, owner: Uuid) -> sqlx::Result<bool> {
+    let removed = sqlx::query("DELETE FROM sealed_secrets WHERE kind = $1 AND owner = $2")
         .bind(kind.name())
         .bind(owner)
         .execute(connection)
         .await?;
-    Ok(())
+    Ok(removed.rows_affected() > 0)
+}
+
+/// Those of the owners that have a secret. Needs no key.
+pub async fn existing(connection: &mut PgConnection, kind: Kind, owners: &[Uuid]) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT owner FROM sealed_secrets WHERE kind = $1 AND owner = ANY($2)")
+        .bind(kind.name())
+        .bind(owners)
+        .fetch_all(connection)
+        .await
 }
 
 impl Keyring {
@@ -126,7 +141,7 @@ impl Keyring {
     pub async fn put(&self, connection: &mut PgConnection, kind: Kind, owner: Uuid, secret: &[u8]) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO sealed_secrets (kind, owner, key_id, sealed) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (kind, owner) DO UPDATE SET key_id = excluded.key_id, sealed = excluded.sealed",
+             ON CONFLICT (kind, owner) DO UPDATE SET key_id = excluded.key_id, sealed = excluded.sealed, changed_at = clock_timestamp()",
         )
         .bind(kind.name())
         .bind(owner)

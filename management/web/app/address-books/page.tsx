@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Console, Delete, Pager, Panel } from "@/components/console";
 import { Select, TextForm } from "@/components/form";
 import { ErrorMessage } from "@/components/message";
+import { BookPasswords, SavedPasswords } from "@/components/saved-passwords";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { RULES, api, type AddressBook, type Rule, type Session } from "@/lib/api";
@@ -44,6 +45,7 @@ function AddressBooks({ session }: { session: Session }) {
             <TableHead>Owner</TableHead>
             <TableHead>Entries</TableHead>
             <TableHead>Shares</TableHead>
+            <TableHead>Saved passwords</TableHead>
             <TableHead>Actions</TableHead>
           </TableRow>
         </TableHeader>
@@ -54,6 +56,10 @@ function AddressBooks({ session }: { session: Session }) {
               <TableCell>{book.owner}</TableCell>
               <TableCell>{book.entries}</TableCell>
               <TableCell>{book.shares}</TableCell>
+              <TableCell>
+                {book.saved_passwords}
+                {book.known_passwords > 0 && `, change ${book.known_passwords}`}
+              </TableCell>
               <TableCell>
                 <Panel
                   title={book.name}
@@ -72,6 +78,7 @@ function AddressBooks({ session }: { session: Session }) {
         </TableBody>
       </Table>
       <Pager page={page} list={books} noun="address books" onPage={setPage} />
+      {session.is_admin && <SavedPasswords />}
     </>
   );
 }
@@ -97,6 +104,7 @@ function BookDetails({ book, global }: { book: AddressBook; global: boolean }) {
         />
       )}
       <Shares book={book} global={global} />
+      <BookPasswords book={book} />
       {global && (
         <Delete
           noun="address book"

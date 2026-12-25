@@ -256,7 +256,9 @@ pub async fn save(admin: Admin, keys: Keys, State(pool): State<PgPool>, Input(wa
         .as_ref()
         .is_some_and(|old| old.host == wanted.host && old.port == i32::from(wanted.port) && old.username == wanted.username);
     match (&wanted.username, &wanted.password) {
-        (None, _) => vault::remove(&mut transaction, Kind::Smtp, Uuid::nil()).await?,
+        (None, _) => {
+            vault::remove(&mut transaction, Kind::Smtp, Uuid::nil()).await?;
+        }
         (Some(_), Some(password)) => {
             second_factor::keyring(&keys)?
                 .put(&mut transaction, Kind::Smtp, Uuid::nil(), password.as_bytes())

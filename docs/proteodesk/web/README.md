@@ -340,6 +340,25 @@ If several shares reach one account, the strongest one counts. People with full 
 
 Like groups, address books do not allow or block connections.
 
+## Save device passwords in address books
+
+This is off until an administrator allows it. Everyone who can open an address book then gets the passwords saved in it, as readable text on their computer. Taking the access away does not take back a password that somebody already has.
+
+The server operator must first have [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets).
+
+1. Open **Address books** and find **Saved passwords** below the list.
+2. Select **Save passwords in shared address books**, **Save passwords in personal address books** or both.
+3. In the RustDesk client, set the password of a device in the address book. A client that is already open may have to refresh the address book first.
+4. To use one password for a whole shared address book, select **Open** for it, enter the **Password for the whole address book** and select **Save password**. A password of a single device comes first.
+
+Expected result: the client connects to the device without asking for the password. **Open** lists the devices with a saved password and the time of the last change, but never the password itself.
+
+When somebody who got or set the passwords loses the access, the list shows "change" with a number next to the address book, and **Open** names these people. An administrator of a group sees only the names of its members, and how many others there are. Change the password on the device, then in the address book. The mark goes away with the new password.
+
+To switch it off, clear the box and confirm **Switch off and delete**. The saved passwords are deleted and cannot be restored. Copies in backups of the database and on the computers of users stay, so change the passwords of the devices too.
+
+A saved password does not replace the rules for connections. A device that a user may not reach stays out of reach.
+
 ## Create an API token
 
 An API token lets a script or a setup program do a few tasks without a password. Only administrators see this page.

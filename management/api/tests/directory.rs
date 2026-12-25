@@ -188,6 +188,37 @@ async fn an_active_directory_names_people_by_their_binary_id(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn one_person_who_cannot_be_read_does_not_keep_others_signed_in(pool: PgPool) {
+    let (root, mut directory, access) = ready(&pool).await;
+    let settings = with(directory.settings(), "login_attribute", "sAMAccountName");
+    assert_eq!(save(&root, with(settings, "id_attribute", "objectGUID")).await.status, StatusCode::NO_CONTENT);
+    let mut people = std::collections::HashMap::new();
+    for (name, login) in [("Ada", "ada"), ("Ben", "ben"), ("Cleo", "cleo")] {
+        let person = directory.person(name, login).await;
+        people.insert(login.to_owned(), (person, browser(&root).signed_in(login, PASSWORD).await));
+    }
+    // The check asks in this order, so the first one is the one who cannot be read.
+    let order: Vec<String> = sqlx::query_scalar("SELECT username FROM users WHERE provider_id IS NOT NULL ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    for (login, control) in order.iter().zip([&[][..], &["514"], &["514"]]) {
+        directory.replace(&people[login].0, "userAccountControl", control).await;
+    }
+    set_answer(&pool, 23).await;
+    check(&pool, &access).await;
+    let mut open = Vec::new();
+    for login in &order {
+        open.push(works(&people[login].1).await);
+    }
+    assert_eq!(open, [true, false, false]);
+    // It was no complete answer, so the day goes on.
+    set_answer(&pool, 25).await;
+    check(&pool, &access).await;
+    assert!(!works(&people[&order[0]].1).await);
+}
+
+#[sqlx::test]
 async fn the_settings_are_checked_and_the_password_never_comes_back(pool: PgPool) {
     let (root, directory, _) = ready(&pool).await;
     let shown = root.get("/directory").await;
