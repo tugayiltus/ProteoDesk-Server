@@ -44,6 +44,11 @@ const DISPLAY_NAME: &str = "displayName";
 const ACCOUNT_CONTROL: &str = "userAccountControl";
 /// The bit of `userAccountControl` that marks a disabled account.
 const DISABLED: i64 = 2;
+/// When an Active Directory account ends, in steps of 100 nanoseconds since the year 1601.
+const ACCOUNT_EXPIRES: &str = "accountExpires";
+const NEVER_EXPIRES: [i64; 2] = [0, i64::MAX];
+const EXPIRY_STEPS_PER_SECOND: i64 = 10_000_000;
+const SECONDS_FROM_1601_TO_1970: i64 = 11_644_473_600;
 /// Asks for no attributes.
 const NOTHING: [&str; 1] = ["1.1"];
 const ANYTHING: &str = "(objectClass=*)";
@@ -159,6 +164,8 @@ enum Trouble {
     Base(LdapResult),
     Encryption(anyhow::Error),
     NoGroup,
+    /// Nobody could be found disabled.
+    NoAccountControl,
 }
 
 impl From<LdapError> for Trouble {
@@ -181,6 +188,7 @@ impl Trouble {
             Self::Base(result) => tracing::warn!("the directory did not let the search account read the base: {result}"),
             Self::Encryption(error) => tracing::warn!("no encryption for the directory: {error:#}"),
             Self::NoGroup => tracing::warn!("a mapped group is not in the directory"),
+            Self::NoAccountControl => tracing::warn!("the search account cannot read {ACCOUNT_CONTROL} of a person"),
         }
     }
 
@@ -194,7 +202,7 @@ impl Trouble {
     fn shown(self) -> ApiError {
         self.log();
         match self {
-            Self::Failed(_) | Self::Encryption(_) => NOT_REACHED,
+            Self::Failed(_) | Self::Encryption(_) | Self::NoAccountControl => NOT_REACHED,
             Self::SearchAccount(_) => ApiError::BadRequest("The directory refused the search account. Check its full name and its password."),
             Self::Base(_) => ApiError::BadRequest("The search account cannot read the base of the search, or the base does not exist"),
             Self::NoGroup => {
@@ -223,6 +231,14 @@ fn value(entry: &SearchEntry, name: &str) -> Option<Vec<u8>> {
 
 fn text(entry: &SearchEntry, name: &str) -> Option<String> {
     value(entry, name).and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
+/// Whether an Active Directory account is disabled or over. What cannot be read as a number counts as closed.
+fn closed(control: &str, expires: Option<&str>) -> bool {
+    let disabled = control.parse::<i64>().map_or(true, |bits| bits & DISABLED != 0);
+    let now = (OffsetDateTime::now_utc().unix_timestamp() + SECONDS_FROM_1601_TO_1970) * EXPIRY_STEPS_PER_SECOND;
+    let over = expires.is_some_and(|end| end.parse::<i64>().map_or(true, |end| !NEVER_EXPIRES.contains(&end) && end <= now));
+    disabled || over
 }
 
 /// A connection that is signed in as the search account.
@@ -255,7 +271,13 @@ impl<'a> Reader<'a> {
     async fn person(&mut self, condition: &str) -> Result<Option<Person>, Trouble> {
         let directory = self.directory;
         let filter = format!("(&{}{condition})", directory.people);
-        let wanted = [&directory.id_attribute, &directory.login_attribute, DISPLAY_NAME, ACCOUNT_CONTROL];
+        let wanted = [
+            &directory.id_attribute,
+            &directory.login_attribute,
+            DISPLAY_NAME,
+            ACCOUNT_CONTROL,
+            ACCOUNT_EXPIRES,
+        ];
         // One more than allowed shows that there are too many.
         let options = SearchOptions::new().sizelimit(2);
         let found = self
@@ -274,7 +296,11 @@ impl<'a> Reader<'a> {
         let Some(entry) = entries.pop().map(SearchEntry::construct) else {
             return Ok(None);
         };
-        let disabled = text(&entry, ACCOUNT_CONTROL).is_some_and(|bits| bits.parse::<i64>().map_or(true, |bits| bits & DISABLED != 0));
+        let closed = match text(&entry, ACCOUNT_CONTROL) {
+            Some(control) => closed(&control, text(&entry, ACCOUNT_EXPIRES).as_deref()),
+            None if directory.id_attribute == BINARY_ID => return Err(Trouble::NoAccountControl),
+            None => false,
+        };
         let subject = if directory.id_attribute == BINARY_ID {
             value(&entry, BINARY_ID).map(|bytes| secrets::hex(&bytes))
         } else {
@@ -284,7 +310,7 @@ impl<'a> Reader<'a> {
             tracing::warn!("a person in the directory has no {}", directory.id_attribute);
             return Ok(None);
         };
-        Ok((!disabled && !entry.dn.is_empty()).then(|| Person {
+        Ok((!closed && !entry.dn.is_empty()).then(|| Person {
             subject,
             login: text(&entry, &directory.login_attribute),
             full_name: text(&entry, DISPLAY_NAME),
@@ -481,29 +507,40 @@ pub async fn keep_checked(pool: PgPool, access: Access) {
     let mut timer = tokio::time::interval(CHECK_EVERY);
     loop {
         timer.tick().await;
-        let (pool, access) = (pool.clone(), access.clone());
-        // In its own task, because the library panics when an answer is malformed.
-        if let Err(error) = tokio::spawn(async move { check(&pool, &access).await }).await {
-            tracing::error!(%error, "the check of the directory broke off");
-        }
+        check(&pool, &access).await;
     }
 }
 
 /// Ends the sessions of people who are not in the directory any more, and brings the mapped groups up to date.
-pub async fn check(pool: &PgPool, access: &Access) {
-    if let Err(error) = check_once(pool, access).await {
-        tracing::error!("the check of the directory failed: {error:?}");
+/// When that fails for too long, for whatever reason, all sessions of the directory end.
+pub async fn check(pool: &PgPool, access: &Arc<Access>) {
+    // In its own task, because the library panics when an answer is malformed.
+    let run = tokio::spawn({
+        let (pool, access) = (pool.clone(), access.clone());
+        async move { check_once(&pool, &access).await }
+    });
+    match run.await {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) => tracing::error!("the check of the directory failed: {error:?}"),
+        Err(error) => tracing::error!(%error, "the check of the directory broke off"),
     }
+    if let Err(error) = end_after_silence(pool).await {
+        tracing::error!("the sessions of the directory could not be ended: {error:?}");
+    }
+}
+
+async fn people_of(pool: &PgPool, directory: &Directory) -> sqlx::Result<Vec<User>> {
+    sqlx::query_as("SELECT * FROM users WHERE provider_id = $1 AND disabled_at IS NULL ORDER BY id")
+        .bind(directory.id)
+        .fetch_all(pool)
+        .await
 }
 
 async fn check_once(pool: &PgPool, access: &Access) -> Result<(), ApiError> {
     let Some(directory) = find(pool).await? else {
         return Ok(());
     };
-    let users: Vec<User> = sqlx::query_as("SELECT * FROM users WHERE provider_id = $1 AND disabled_at IS NULL ORDER BY id")
-        .bind(directory.id)
-        .fetch_all(pool)
-        .await?;
+    let users = people_of(pool, &directory).await?;
     let secret = access.password(&mut *pool.acquire().await?, directory.id).await?;
     let answer = async {
         let mut reader = tokio::time::timeout(PATIENCE, Reader::connect(access, &directory, &secret)).await??;
@@ -514,25 +551,13 @@ async fn check_once(pool: &PgPool, access: &Access) -> Result<(), ApiError> {
         }
         Ok::<_, Trouble>((reader, people))
     };
-    let (mut reader, people) = match answer.await {
-        Ok(answer) => answer,
-        Err(trouble) => {
-            trouble.log();
-            return end_after_silence(pool, &directory, &users).await;
-        }
-    };
+    let (mut reader, people) = answer.await.map_err(Trouble::hidden)?;
     // Before the groups, so that a group that cannot be read never keeps a session open.
     for (user, person) in users.iter().zip(&people) {
-        match person {
-            Some(_) => set_present(&mut *pool.acquire().await?, user).await?,
-            None => set_absent(pool, &directory, user, "not in the directory").await?,
+        if person.is_none() {
+            set_absent(pool, &directory, user, "not in the directory").await?;
         }
     }
-    sqlx::query("UPDATE directories SET answered_at = now() WHERE provider_id = $1")
-        .bind(directory.id)
-        .execute(pool)
-        .await?;
-
     let mapped = mapped_groups(pool, &directory).await?;
     for (user, person) in users.iter().zip(&people) {
         let Some(person) = person else { continue };
@@ -542,21 +567,29 @@ async fn check_once(pool: &PgPool, access: &Access) -> Result<(), ApiError> {
         let user = accounts::lock_user(&mut transaction, user.id).await?;
         if directory.owns(&user) {
             openid::follow_groups(&mut transaction, directory.id, &user, &groups).await?;
+            set_present(&mut transaction, &user).await?;
         }
         transaction.commit().await?;
     }
+    sqlx::query("UPDATE directories SET answered_at = now() WHERE provider_id = $1")
+        .bind(directory.id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
-async fn end_after_silence(pool: &PgPool, directory: &Directory, users: &[User]) -> Result<(), ApiError> {
+async fn end_after_silence(pool: &PgPool) -> Result<(), ApiError> {
+    let Some(directory) = find(pool).await? else {
+        return Ok(());
+    };
     let too_long: Option<bool> = sqlx::query_scalar("SELECT answered_at < now() - make_interval(hours => $2) FROM directories WHERE provider_id = $1")
         .bind(directory.id)
         .bind(MAX_SILENCE_HOURS)
         .fetch_optional(pool)
         .await?;
     if too_long == Some(true) {
-        for user in users {
-            set_absent(pool, directory, user, "the directory does not answer").await?;
+        for user in people_of(pool, &directory).await? {
+            set_absent(pool, &directory, &user, "the directory does not answer").await?;
         }
     }
     Ok(())

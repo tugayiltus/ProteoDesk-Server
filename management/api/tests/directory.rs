@@ -28,7 +28,7 @@ const WRONG: &str = "The user name or password is wrong";
 const DEVICE: &str = "123456789";
 
 /// The global administrator of a service, and what its regular check of the directory uses.
-async fn service(pool: &PgPool, trusted: Option<&str>) -> (Console, Access) {
+async fn service(pool: &PgPool, trusted: Option<&str>) -> (Console, Arc<Access>) {
     admin(pool).await;
     let keys = Arc::new(Keyring::parse(&new_key().unwrap()).unwrap());
     let mut app = keep_secrets(router(pool.clone()), keys.clone());
@@ -37,7 +37,7 @@ async fn service(pool: &PgPool, trusted: Option<&str>) -> (Console, Access) {
     }
     let app = app.layer(MockConnectInfo(SocketAddr::from(([192, 0, 2, 1], 4000))));
     let root = Console { app, cookie: None, csrf: None }.signed_in("root", PASSWORD).await;
-    (root, Access::new(Some(keys), trusted).unwrap())
+    (root, Arc::new(Access::new(Some(keys), trusted).unwrap()))
 }
 
 async fn save(root: &Console, settings: Value) -> Reply {
@@ -45,7 +45,7 @@ async fn save(root: &Console, settings: Value) -> Reply {
 }
 
 /// A directory that creates accounts at the first sign-in.
-async fn ready(pool: &PgPool) -> (Console, Directory, Access) {
+async fn ready(pool: &PgPool) -> (Console, Directory, Arc<Access>) {
     let (root, access) = service(pool, Some(authority())).await;
     let directory = Directory::open().await;
     let saved = save(&root, directory.settings()).await;
@@ -89,6 +89,15 @@ async fn reasons(pool: &PgPool) -> Vec<String> {
 
 async fn forget_attempts(pool: &PgPool) {
     sqlx::query("DELETE FROM login_failures").execute(pool).await.unwrap();
+}
+
+/// Sets when the directory answered the regular check for the last time.
+async fn set_answer(pool: &PgPool, hours: i32) {
+    sqlx::query("UPDATE directories SET answered_at = now() - make_interval(hours => $1)")
+        .bind(hours)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn login(browser: &Console, username: &str, password: &str) -> (StatusCode, Value) {
@@ -145,7 +154,33 @@ async fn an_active_directory_names_people_by_their_binary_id(pool: PgPool) {
     check(&pool, &access).await;
     assert!(works(&member).await);
 
+    // Both mean that the account has no end. The other values count from the year 1601.
+    let ended = ((time::OffsetDateTime::now_utc().unix_timestamp() + 11_644_473_600 - 60) * 10_000_000).to_string();
+    let later = ((time::OffsetDateTime::now_utc().unix_timestamp() + 11_644_473_600 + 3600) * 10_000_000).to_string();
+    for open in ["0", "9223372036854775807", &later] {
+        directory.replace(&ada, "accountExpires", &[open]).await;
+        check(&pool, &access).await;
+        assert!(works(&member).await, "{open}");
+    }
+    directory.replace(&ada, "accountExpires", &[&ended]).await;
+    check(&pool, &access).await;
+    assert!(!works(&member).await);
+    directory.replace(&ada, "accountExpires", &["0"]).await;
+    let member = browser(&root).signed_in("ada", PASSWORD).await;
+
+    // Without a right to read this, nobody could be found disabled.
+    directory.replace(&ada, "userAccountControl", &[]).await;
+    assert_eq!(status(&root, "ada", PASSWORD).await, StatusCode::SERVICE_UNAVAILABLE);
+    set_answer(&pool, 23).await;
+    check(&pool, &access).await;
+    assert!(works(&member).await);
+    set_answer(&pool, 25).await;
+    check(&pool, &access).await;
+    assert!(!works(&member).await);
+
     // Bit 2 marks a disabled account.
+    directory.replace(&ada, "userAccountControl", &["512"]).await;
+    let member = browser(&root).signed_in("ada", PASSWORD).await;
     directory.replace(&ada, "userAccountControl", &["514"]).await;
     assert_eq!(status(&root, "ada", PASSWORD).await, StatusCode::UNAUTHORIZED);
     check(&pool, &access).await;
@@ -443,15 +478,8 @@ async fn sessions_end_when_the_directory_is_silent_for_a_day(pool: PgPool) {
     let (root, mut directory, access) = ready(&pool).await;
     directory.person("Ada", "ada").await;
     let ada = browser(&root).signed_in("ada", PASSWORD).await;
-    let set_answer = async |hours: i32| {
-        sqlx::query("UPDATE directories SET answered_at = now() - make_interval(hours => $1)")
-            .bind(hours)
-            .execute(&pool)
-            .await
-            .unwrap();
-    };
     directory.set_gate(Gate::Down);
-    set_answer(23).await;
+    set_answer(&pool, 23).await;
     check(&pool, &access).await;
     assert!(works(&ada).await);
     // A directory that answers starts the time again.
@@ -463,10 +491,51 @@ async fn sessions_end_when_the_directory_is_silent_for_a_day(pool: PgPool) {
         .unwrap();
     assert!(recent);
     directory.set_gate(Gate::Down);
-    set_answer(25).await;
+    set_answer(&pool, 25).await;
     check(&pool, &access).await;
     assert!(!works(&ada).await);
     assert!(works(&root).await);
+}
+
+#[sqlx::test]
+async fn sessions_end_when_the_check_fails_for_a_day_for_any_reason(pool: PgPool) {
+    let (root, mut directory, access) = ready(&pool).await;
+    directory.person("Ada", "ada").await;
+    let ada = browser(&root).signed_in("ada", PASSWORD).await;
+    // As if the key file had gone.
+    let without_key = Arc::new(Access::new(None, Some(authority())).unwrap());
+    set_answer(&pool, 23).await;
+    check(&pool, &without_key).await;
+    assert!(works(&ada).await);
+    set_answer(&pool, 25).await;
+    check(&pool, &without_key).await;
+    assert!(!works(&ada).await);
+
+    // A group that nobody can read could hide that someone has left it.
+    let support = directory.group("support", "groupOfNames", "member", &["cn=nobody"]).await;
+    let group = root.post("/user-groups", json!({ "name": "Support" })).await.body["id"].clone();
+    let mapped = with(directory.settings(), "groups", json!([{ "name": support, "user_group_id": group }]));
+    assert_eq!(save(&root, mapped).await.status, StatusCode::NO_CONTENT);
+    let ada = browser(&root).signed_in("ada", PASSWORD).await;
+    sqlx::query("UPDATE provider_groups SET name = 'not a full name'").execute(&pool).await.unwrap();
+    set_answer(&pool, 23).await;
+    check(&pool, &access).await;
+    assert!(works(&ada).await);
+    let recent: bool = sqlx::query_scalar("SELECT answered_at > now() - interval '1 hour' FROM directories")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!recent);
+    set_answer(&pool, 25).await;
+    check(&pool, &access).await;
+    assert!(!works(&ada).await);
+    // The next checks do not log it again.
+    check(&pool, &access).await;
+    let logged: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action = 'user.absent'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(logged, 2);
 }
 
 #[sqlx::test]
@@ -634,6 +703,18 @@ async fn a_second_factor_here_counts_for_people_of_the_directory(pool: PgPool) {
     let done = json!({ "reference": step.body["reference"], "code": code(&key, 0) });
     assert_eq!(browser(&root).post("/session/code", done).await.status, StatusCode::OK);
     forget_step(&pool).await;
+
+    // An invitation moves an account to the directory, and its second factor stays.
+    let id = add_user(&root, "lovelace").await;
+    let lovelace = browser(&root).signed_in("lovelace", PASSWORD).await;
+    factor::set_up(&pool, &lovelace).await;
+    directory.person("Eve", "eve").await;
+    let provider = root.get("/directory").await.body["directory"]["id"].clone();
+    let invited = root.post(&format!("/users/{id}/provider"), json!({ "provider_id": provider })).await;
+    let accept = json!({ "code": invited.body["invite_code"], "username": "eve", "password": PASSWORD });
+    assert_eq!(browser(&root).post("/invites/directory", accept).await.status, StatusCode::NO_CONTENT);
+    let step = browser(&root).sign_in("eve", PASSWORD).await;
+    assert_eq!((step.status, &step.body["step"]), (StatusCode::OK, &json!("code")));
 
     factor::set_up(&pool, &root).await;
     assert_eq!(require(&root, "everyone").await, StatusCode::NO_CONTENT);

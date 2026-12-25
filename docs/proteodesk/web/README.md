@@ -143,13 +143,13 @@ The server operator must first have [created the key for secrets](../server/READ
 
 Expected result: people sign in on the usual page with the user name and password of the directory.
 
-The service looks at the directory every 15 minutes. Someone who is gone, is disabled in Active Directory or no longer matches the filter loses every session, and the API tokens stop working. The connected user groups of everyone else are brought up to date. This check does not look at the date when an Active Directory account expires.
+The service looks at the directory every 15 minutes. Someone who is gone, is disabled or expired in Active Directory or no longer matches the filter loses every session, and the API tokens stop working. The connected user groups of everyone else are brought up to date.
 
 **Before you change the base or the filter,** make sure that it still finds everyone. Whoever it does not find loses the open sessions at the next check.
 
 **Move an existing account to the directory:** select **Invite to** and the name of the directory next to the account, and send the code. The person enters it, then the user name and password of the directory. From then on the old password does not work. The last administrator who can sign in with a password keeps it.
 
-**If the directory is down,** only its accounts cannot sign in, and open sessions go on for at most 24 hours. Keep one administrator with a password for this case.
+**If the directory is down,** or the service cannot read a connected group or, in Active Directory, `userAccountControl`, only its accounts cannot sign in, and open sessions go on for at most 24 hours. Keep one administrator with a password for this case.
 
 **If you delete the directory,** the sessions of its accounts end. The accounts stay, and each one needs a new invite.
 
