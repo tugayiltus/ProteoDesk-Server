@@ -60,6 +60,7 @@ test("a person protects the account with the password of the directory", async (
   await signIn(page, ADA);
   const { key } = await setUpFactor(page, DIRECTORY_PASSWORD);
   await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
   await signIn(page, ADA);
   await expect(page.getByRole("heading", { name: "Enter your code" })).toBeVisible();

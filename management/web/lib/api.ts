@@ -290,7 +290,8 @@ const DEVICE_IDS = z.object({
   changes: z.array(ID_CHANGE),
 });
 const ADDRESS_BOOK = NAMED.extend({
-  owner: z.string(),
+  /** Null when this administrator may not see the name. */
+  owner: z.string().nullable(),
   entries: z.number(),
   shares: z.number(),
   saved_passwords: z.number(),
@@ -318,6 +319,12 @@ const BOOK_PASSWORD = z.object({
 export const RULES = { read: "Read", write: "Read and write", full: "Full control" } as const;
 const RULE = z.enum(["read", "write", "full"]);
 const SHARE = NAMED.extend({ kind: z.enum(["user", "user_group", "everyone"]), rule: RULE });
+const SHARES = z.object({
+  total: z.number(),
+  items: z.array(SHARE),
+  /** How many more there are, whose names this administrator may not see. */
+  others: z.number(),
+});
 /** What an API token may do, in the words of the API and of the console. */
 export const SCOPES = {
   enroll: "Enroll devices",
@@ -613,7 +620,8 @@ export const api = {
   bookPasswords: (id: string, page: number) => readPage(`/address-books/${id}/passwords`, BOOK_PASSWORD, page),
   setBookPassword: (id: string, password: string) => call("PUT", `/address-books/${id}/password`, { password }),
   removeBookPassword: (id: string) => call("DELETE", `/address-books/${id}/password`),
-  shares: (id: string, page: number) => readPage(`/address-books/${id}/shares`, SHARE, page),
+  shares: async (id: string, page: number) =>
+    SHARES.parse(await call("GET", `/address-books/${id}/shares?page=${page}&page_size=${PAGE_SIZE}`)),
   addShare: (id: string, target: ShareTarget) =>
     call("PUT", `/address-books/${id}/shares`, { ...target, rule: "read" }),
   changeShare: (id: string, share: string, rule: Rule) =>
