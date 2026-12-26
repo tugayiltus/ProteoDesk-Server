@@ -96,6 +96,8 @@ compose up --detach --wait
 sql "INSERT INTO notes VALUES ('before')"
 for table in sessions sign_in_steps sign_in_flows one_time_codes; do sql "INSERT INTO $table VALUES ('ended later')"; done
 sql "INSERT INTO recovery_codes VALUES (gen_random_uuid(), 'kept'), (gen_random_uuid(), 'also kept'), (gen_random_uuid(), 'used later')"
+# Together they are longer than one argument of a command can be.
+sql "INSERT INTO recovery_codes SELECT gen_random_uuid(), sha256(n::text::bytea) FROM generate_series(1, 5000) n"
 sql "INSERT INTO api_tokens VALUES (gen_random_uuid(), 'kept'), (gen_random_uuid(), 'also kept'), (gen_random_uuid(), 'revoked later')"
 hbbs=$(compose ps -q hbbs)
 
@@ -158,7 +160,10 @@ done
 check 'going back: a revoked token stays revoked' is \
     "$(sql "SELECT string_agg(name, ',' ORDER BY name) FROM api_tokens WHERE revoked_at IS NULL")" 'also kept,kept'
 check 'going back: a used recovery code stays used' is \
-    "$(sql "SELECT string_agg(convert_from(code_hash, 'UTF8'), ',' ORDER BY code_hash) FROM recovery_codes")" 'also kept,kept'
+    "$(sql "SELECT string_agg(convert_from(code_hash, 'UTF8'), ',' ORDER BY code_hash) FROM recovery_codes WHERE length(code_hash) < 32")" \
+    'also kept,kept'
+check 'going back: many recovery codes stay' is \
+    "$(sql "SELECT count(*) FROM recovery_codes WHERE length(code_hash) = 32")" 5000
 
 ask apply 1.5.5 >/dev/null
 until [ "$(ask status | jq -r .status.run.step)" = replace ]; do sleep 0.1; done

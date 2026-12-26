@@ -37,22 +37,32 @@ dropdb --if-exists -U "$POSTGRES_USER" proteodesk_restored
 createdb -U "$POSTGRES_USER" --template=template0 proteodesk_restored
 pg_restore --exit-on-error -U "$POSTGRES_USER" -d proteodesk_restored"#;
 /// What was ended or used up after the backup must not come back. When the changed database cannot tell which API
-/// tokens and recovery codes still work, none of them does.
+/// tokens and recovery codes still work, none of them does. The lists are streamed, because they can be too long for
+/// an argument.
 const END_ACCESS: &str = r#"set -e
-present() { psql -Atqc "$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB" || true; }
-tokens=$(present 'SELECT id FROM api_tokens WHERE revoked_at IS NULL')
-codes=$(present "SELECT user_id || encode(code_hash, 'hex') FROM recovery_codes")
-psql -Xq -v ON_ERROR_STOP=1 -v tokens="$tokens" -v codes="$codes" --single-transaction \
-    -U "$POSTGRES_USER" -d proteodesk_restored <<'SQL'
+present() { psql -Xqc "COPY ($1) TO STDOUT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" || true; }
+{
+    cat <<'SQL'
+CREATE TEMP TABLE present_tokens (id uuid);
+CREATE TEMP TABLE present_codes (user_id uuid, code_hash bytea);
+COPY present_tokens FROM STDIN;
+SQL
+    present 'SELECT id FROM api_tokens WHERE revoked_at IS NULL'
+    cat <<'SQL'
+\.
+COPY present_codes FROM STDIN;
+SQL
+    present 'SELECT user_id, code_hash FROM recovery_codes'
+    cat <<'SQL'
+\.
 DELETE FROM sessions;
 DELETE FROM sign_in_steps;
 DELETE FROM sign_in_flows;
 DELETE FROM one_time_codes;
-DELETE FROM recovery_codes
-WHERE user_id || encode(code_hash, 'hex') <> ALL (string_to_array(:'codes', E'\n'));
-UPDATE api_tokens SET revoked_at = now()
-WHERE revoked_at IS NULL AND id::text <> ALL (string_to_array(:'tokens', E'\n'));
-SQL"#;
+DELETE FROM recovery_codes WHERE (user_id, code_hash) NOT IN (SELECT user_id, code_hash FROM present_codes);
+UPDATE api_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND id NOT IN (SELECT id FROM present_tokens);
+SQL
+} | psql -Xq -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d proteodesk_restored -f -"#;
 const RESTORED: &str = "proteodesk_restored";
 const DROP: &str = r#"dropdb --if-exists -U "$POSTGRES_USER" proteodesk_restored"#;
 /// The changed database stays under another name until the next time.
