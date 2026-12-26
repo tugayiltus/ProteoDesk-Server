@@ -18,7 +18,7 @@ sys.path.insert(0, str(LAB))
 import admission  # noqa: E402
 import strategy  # noqa: E402
 from admission import CONTROLLER, SEED, TARGET, client_log, close, logins, path, reason, registrations, relayed, sh, sign_in, start, types, wait  # noqa: E402
-from enroll import ADMIN, Console, check, failures, rustdesk  # noqa: E402
+from enroll import ADMIN, Console, check, failures, run_client  # noqa: E402
 
 BUILT = os.environ["STANDALONE_CLIENT"] == "built"
 COMPOSE = ["docker", "compose", "-f", str(LAB / "compose.yaml"), "-f", str(LAB / "hbbs.yaml"), "-f", str(HERE / "compose.yaml")]
@@ -166,8 +166,8 @@ def outbound(upgraded: int) -> None:
 
 def built_client(console: Console, group: str) -> None:
     """The target is the built client, and it proves itself to the service, which it does only over a trusted certificate."""
-    program = sh(TARGET, "readlink /proc/$(pgrep -f '^rustdesk --server' | head -1)/exe")
-    check("the target runs the built client", program == "/usr/local/bin/rustdesk", program)
+    program = sh(TARGET, "readlink /proc/$(pgrep -f '^/usr/local/bin/proteodesk --server' | head -1)/exe")
+    check("the target runs the built client", program == "/usr/local/bin/proteodesk", program)
     policy = console.call("POST", "/strategies", {"name": "Standalone", "options": {"enable-remote-printer": "N"}})["id"]
     console.call("PUT", f"/device-groups/{group}/strategy", {"strategy_id": policy})
     check("the built client takes its strategy from its own server", wait(lambda: strategy.option("enable-remote-printer") == "N", strategy.PATIENCE), "")
@@ -188,14 +188,14 @@ def main() -> int:
     group = console.call("POST", "/device-groups", {"name": "Machines"})["id"]
     token = console.call("POST", "/tokens", {"name": "Setup", "scopes": ["enroll", "assign"], "days": 1})["token"]
     for client in (TARGET, CONTROLLER):
-        rustdesk(client, "--option", "api-server", "http://api:21114")
+        run_client(client, "--option", "api-server", "http://api:21114")
     if BUILT:
         os.environ["LAB_PROXY"] = compose("ps", "-q", "caddy")
         strategy.trust_certificate()
-        rustdesk(TARGET, "--option", "api-server", strategy.ADDRESS)
-    target = rustdesk(TARGET, "--get-id")[1]
+        run_client(TARGET, "--option", "api-server", strategy.ADDRESS)
+    target = run_client(TARGET, "--get-id")[1]
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "bob", "--device_group_name", "Machines"]):
-        done, text = rustdesk(TARGET, *arguments)
+        done, text = run_client(TARGET, *arguments)
         check(f"the target runs {arguments[0]}", done == 0, text.splitlines()[-1:])
     if BUILT:
         built_client(console, group)

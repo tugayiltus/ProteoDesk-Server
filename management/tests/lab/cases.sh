@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run session cases against two stock clients in the disposable laboratory.
+# Run session cases in the disposable laboratory. The controller is a stock client, the target the one that lab.sh put there.
 # Usage: cases.sh [case ...]   (default: direct)
 # LAB_HBBS=1 uses the changed hbbs (hbbs.yaml), LAB_RELAYS=1 adds a second relay (relays.yaml, needs LAB_HBBS=1),
 # LAB_OUT names another folder for the results.
@@ -23,7 +23,7 @@ report() { # name expected actual detail
   echo "$verdict | $1 | expected=$2 | actual=$3 | $4" | tee -a "$OUT/session-cases.txt"
 }
 # The target starts its video service only after a successful login.
-video_starts() { in_target sh -c 'cat /root/.local/share/logs/RustDesk/server/*.log | grep -c "initial quality"' || true; }
+video_starts() { in_target sh -c 'cat /root/.local/share/logs/*Desk/server/*.log | grep -c "initial quality"' || true; }
 ui_log() { in_controller cat "$UI_LOG" || true; } # a new file per client process
 launch() { # password
   in_controller pkill -f 'rustdesk --connect' || true
@@ -125,7 +125,7 @@ case_no-internet() {
   report no-internet blocked "$r" "outbound TCP to a public address from the controller"
 }
 
-TARGET_ID="$(in_target rustdesk --get-id | tail -1)"
+TARGET_ID="$(in_target lab-client --get-id | tail -1)"
 echo "# run $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$OUT/session-cases.txt"
 for c in "${@:-direct}"; do "case_$c"; done
 exit "$((failures > 0))"

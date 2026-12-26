@@ -52,7 +52,7 @@ git -C "$ROOT" worktree remove --force "$work/source"
 (umask 077 && "$OUT/new" secrets-key >"$work/secrets-key")
 "$LAB/lab.sh" up # Only for the image of the clients.
 if [ "$STANDALONE_CLIENT" = built ]; then
-  [ -x "$LAB/target/client/rustdesk" ] || "$LAB/build-client.sh"
+  [ -x "$LAB/target/client/proteodesk" ] || "$LAB/build-client.sh"
   "$LAB/lab.sh" built
 fi
 "$LAB/lab.sh" down
@@ -66,7 +66,7 @@ finish() {
   if [ "$code" != 0 ]; then
     compose logs --no-color --timestamps >"$OUT/containers.log" 2>&1 || true
     for client in target controller; do
-      compose cp "$client:/root/.local/share/logs/RustDesk" "$OUT/$client" || true
+      compose cp "$client:/root/.local/share/logs" "$OUT/$client" || true
     done
   fi
   compose down --volumes --remove-orphans --timeout 2 || true

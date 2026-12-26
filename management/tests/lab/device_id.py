@@ -13,7 +13,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import admission
-from enroll import Console, check, failures, rustdesk
+from enroll import Console, check, failures, run_client
 from strategy import ADDRESS, CONTROLLER, FILES, TARGET, restart, trust_certificate, wait
 
 PROXY = ["docker", "exec", "-i", os.environ["LAB_PROXY"]]
@@ -59,7 +59,7 @@ def proxy(fault: str = "") -> None:
 
 def current_id(machine: list[str] = TARGET) -> str:
     """Empty while the program starts."""
-    lines = rustdesk(machine, "--get-id")[1].splitlines()
+    lines = run_client(machine, "--get-id")[1].splitlines()
     return lines[-1] if lines else ""
 
 
@@ -83,11 +83,11 @@ def main() -> int:
     group = console.call("POST", "/device-groups", {"name": "ID lab"})["id"]
     proxy()
     trust_certificate()
-    rustdesk(TARGET, "--option", "api-server", ADDRESS)
+    run_client(TARGET, "--option", "api-server", ADDRESS)
     devices = {}
 
     def enroll(name: str, machine: list[str]) -> None:
-        code, text = rustdesk(machine, "--deploy", "--token", token)
+        code, text = run_client(machine, "--deploy", "--token", token)
         check(f"the {name} enrolls", code == 0 and "Device deployed" in text, (code, text))
         devices[name] = console.devices()[current_id(machine)]["id"]
 

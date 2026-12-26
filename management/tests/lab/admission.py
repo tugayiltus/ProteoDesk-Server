@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from enroll import Console, check, failures, rustdesk
+from enroll import Console, check, failures, run_client
 from strategy import PATIENCE, option, prepare, restart
 
 LAB = Path(__file__).parent
@@ -25,7 +25,6 @@ STOCK = ["docker", "compose", "-f", str(LAB / "compose.yaml")]
 FILES = [*STOCK, "-f", str(LAB / "hbbs.yaml")]
 SEED = json.loads((LAB / "../../contracts/fixtures/seed.json").read_text())
 PASSWORD = "lab-Synthetic-1"
-BUILT_CLIENT = "/usr/local/bin/rustdesk"
 SECOND = "proteodesk-lab-second"
 SETTINGS = "/root/.config/rustdesk/RustDesk_local.toml"
 # By container name: "compose exec" may pick a second container of the service while a check runs one.
@@ -38,7 +37,7 @@ def sh(machine: list[str], command: str) -> str:
 
 
 def registrations() -> int:
-    return int(sh(TARGET, "cat /root/.local/share/logs/RustDesk/server/*.log | grep -c 'request_pk received'") or 0)
+    return int(sh(TARGET, "cat /root/.local/share/logs/*Desk/server/*.log | grep -c 'request_pk received'") or 0)
 
 
 def hbbs(relay: str = "N", url: str = "http://api:21114/internal/v1/admission", files: list[str] = FILES) -> None:
@@ -59,7 +58,7 @@ def sign_in(machine: list[str], name: str | None) -> None:
     token = ""
     if name:
         uuid = base64.b64encode(sh(machine, "cat /etc/machine-id").encode()).decode()
-        body = {"username": name, "password": SEED["users"][name]["password"], "id": rustdesk(machine, "--get-id")[1], "uuid": uuid}
+        body = {"username": name, "password": SEED["users"][name]["password"], "id": run_client(machine, "--get-id")[1], "uuid": uuid}
         request = urllib.request.Request(f"{os.environ['API_URL']}/api/login", json.dumps(body).encode(), {"Content-Type": "application/json"})
         with urllib.request.urlopen(request) as reply:
             token = json.load(reply)["access_token"]
@@ -98,7 +97,7 @@ def types(machine: list[str], tries: int = 5) -> bool:
 
 def logins() -> int:
     """The target starts its video service only after a successful login."""
-    return int(sh(TARGET, "cat /root/.local/share/logs/RustDesk/server/*.log | grep -c 'initial quality'") or 0)
+    return int(sh(TARGET, "cat /root/.local/share/logs/*Desk/server/*.log | grep -c 'initial quality'") or 0)
 
 
 def reason(machine: list[str]) -> str:
@@ -129,7 +128,7 @@ def wait(condition, seconds: int = 20) -> bool:
 def main() -> int:
     console = Console(os.environ["API_URL"])
     network, proxy = "proteodesk-lab_lab", os.environ["LAB_PROXY"]
-    target = rustdesk(TARGET, "--get-id")[1]
+    target = run_client(TARGET, "--get-id")[1]
     token = console.call("POST", "/tokens", {"name": "Lab admission", "scopes": ["enroll", "assign"], "days": 1})["token"]
 
     def newest() -> dict:
@@ -247,14 +246,14 @@ def main() -> int:
         hbbs()
         subprocess.run([*FILES, "run", "-d", "--rm", "--no-deps", "--name", SECOND, "controller"], check=True, capture_output=True)
         try:
-            key = rustdesk(CONTROLLER, "--option", "key")[1].splitlines()[-1]
+            key = run_client(CONTROLLER, "--option", "key")[1].splitlines()[-1]
             sh(OTHER, "until rustdesk --option api-server http://api:21114 && [ -n \"$(rustdesk --get-id)\" ]; do sleep 1; done")
             # The new client can drop an option while it starts, and with another key it never asks hbbs for a decision.
             for name, value in (("custom-rendezvous-server", "hbbs"), ("key", key)):
                 sh(OTHER, f"for i in $(seq 20); do rustdesk --option {name} '{value}'; sleep 1; rustdesk --option {name} | grep -qxF '{value}' && break; done")
             sign_in(CONTROLLER, "bob")
             sign_in(OTHER, "carol")
-            check("together: the other person has the key of the server", rustdesk(OTHER, "--option", "key")[1].splitlines()[-1:] == [key], "")
+            check("together: the other person has the key of the server", run_client(OTHER, "--option", "key")[1].splitlines()[-1:] == [key], "")
             start(CONTROLLER, target)
             time.sleep(5)
             check("together: the owner has a session", types(CONTROLLER), path(CONTROLLER))
@@ -358,9 +357,9 @@ def main() -> int:
         close(CONTROLLER)
         new = f"lab_{int(time.time())}"
         told = answer(f"/devices/{device}/ids", {"id": new})
-        moved = wait(lambda: console.devices().get(new, {}).get("id") == device and rustdesk(TARGET, "--get-id")[1].endswith(new), PATIENCE)
+        moved = wait(lambda: console.devices().get(new, {}).get("id") == device and run_client(TARGET, "--get-id")[1].endswith(new), PATIENCE)
         check("managed: the target changes its ID", moved, (told, new))
-        target = rustdesk(TARGET, "--get-id")[1]
+        target = run_client(TARGET, "--get-id")[1]
         # The device first registers its new ID by itself, and only later answers a new hbbs.
         time.sleep(16)
         hbbs(relay="Y")
@@ -392,12 +391,12 @@ def main() -> int:
 
     subprocess.run([*FILES, "up", "-d", "--no-build", "--no-deps", "hbbr"], check=True, capture_output=True)
     group = console.call("POST", "/device-groups", {"name": "Lab admission"})["id"]
-    built = bool(sh(TARGET, f"ls {BUILT_CLIENT}"))
+    built = sh(TARGET, "cat /etc/lab-client") != "rustdesk"
     print("note the target runs", "a client of ProteoDesk" if built else "the stock client", flush=True)
     if built:
         prepare()
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "bob", "--device_group_name", "Lab admission"]):
-        code, text = rustdesk(TARGET, *arguments)
+        code, text = run_client(TARGET, *arguments)
         check(f"the target runs {arguments[0]}", code == 0, text.splitlines()[-1:])
     device = console.devices()[target]["id"]
     if built:

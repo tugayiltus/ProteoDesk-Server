@@ -12,6 +12,9 @@ RUN echo "${CLIENT_SHA256}  /tmp/rustdesk.deb" | sha256sum -c - \
       tesseract-ocr tesseract-ocr-eng \
  && rm -rf /var/lib/apt/lists/* /tmp/rustdesk.deb /etc/machine-id /var/lib/dbus/machine-id
 COPY client-entrypoint.sh /usr/local/bin/client-entrypoint
+# lab-client runs the client of this machine. /etc/lab-client names its program, and client-built.Dockerfile puts another one there.
+RUN echo rustdesk > /etc/lab-client \
+ && printf '#!/bin/sh\nexec "$(cat /etc/lab-client)" "$@"\n' > /usr/local/bin/lab-client && chmod 755 /usr/local/bin/lab-client
 # Root is required by the stock CLI for --password and --option. The container
 # has no published ports, no host mounts and an internal network.
 ENTRYPOINT ["/usr/local/bin/client-entrypoint"]
