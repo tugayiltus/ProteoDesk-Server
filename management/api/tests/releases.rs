@@ -23,6 +23,7 @@ use tough::editor::signed::{PathExists, SignedRole};
 use tough::key_source::{KeySource, LocalKeySource};
 use tough::schema::{KeyHolder, RoleKeys, RoleType, Root};
 
+const METADATA: &str = "/updates/metadata";
 const RELEASES: &str = "/updates/releases";
 const VERSION: &str = "1.5.5";
 const PACKAGE: &str = "ProteoDesk-1.5.5.msi";
@@ -431,6 +432,7 @@ async fn only_administrators_take_releases_and_only_with_a_folder(pool: PgPool) 
     let ada = desk.root.signed_in("ada", PASSWORD).await;
     assert_eq!(ada.post(RELEASES, json!({ "version": VERSION })).await.status, StatusCode::FORBIDDEN);
     assert_eq!(ada.get(RELEASES).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(ada.post(METADATA, Value::Null).await.status, StatusCode::FORBIDDEN);
 
     let without = Console::new(&pool).signed_in("root", PASSWORD).await;
     assert_eq!(
@@ -471,7 +473,7 @@ async fn a_proven_device_gets_the_files_of_a_release(pool: PgPool) {
     assert_eq!(lab.device().await["verified"], true);
 
     // The same list can be taken again. Devices get the one that was taken last.
-    assert_eq!(lab.root.post("/updates/metadata", Value::Null).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(lab.root.post(METADATA, Value::Null).await.status, StatusCode::NO_CONTENT);
     // A package needs an offer.
     assert_eq!(ask(&lab, 1, "targets", PACKAGE).await.0, StatusCode::NOT_FOUND);
     let policy = json!({ "policy": { "channel": "stable", "rule": { "mode": "automatic" } } });
@@ -555,7 +557,6 @@ async fn a_release_that_is_no_longer_signed_is_withdrawn(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_new_signed_list_is_taken_without_a_release(pool: PgPool) {
-    const METADATA: &str = "/updates/metadata";
     let desk = Desk::new(&pool).await;
     desk.publish(Bundle::new(1)).await;
     assert_eq!(desk.import().await.0, StatusCode::CREATED);
