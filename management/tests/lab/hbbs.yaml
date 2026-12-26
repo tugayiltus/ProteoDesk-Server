@@ -7,9 +7,10 @@ services:
       PROTEODESK_ADMISSION_URL:
       PROTEODESK_ADMISSION_SECRET:
 
-  # The stock 1.1.16 loses a pair when both sides arrive at the same moment (fixed in #721).
+  # On all processors, unlike the stock one in compose.yaml: this one must not lose a pair.
   hbbr:
     volumes: ["./target/hbbs/hbbr:/usr/bin/hbbr:ro"]
+    cpuset: !reset null
 
   # Answers every question with "allowed, but no file transfer", which the real service never does for a file
   # transfer. This shows whether the device itself enforces the restriction.

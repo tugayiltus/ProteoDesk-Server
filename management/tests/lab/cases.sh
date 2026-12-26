@@ -9,6 +9,9 @@ set -euo pipefail
 LAB="$(cd "$(dirname "$0")" && pwd)"
 OUT="${LAB_OUT:-$LAB/target/results}"
 PASSWORD=lab-Synthetic-1
+PAIRS=500
+FREE_RELAY=proteodesk-lab-free-relay
+PYTHON=python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc # As in hbbs.yaml.
 WRONG_KEY="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 UI_LOG=/root/.local/share/logs/RustDesk/flutter_ffi/rustdesk_rCURRENT.log
 export LAB_ALWAYS_USE_RELAY=N
@@ -76,10 +79,28 @@ refusal() { # name password reason
 
 case_direct() { connect "$PASSWORD"; local r; r=$(type_marker); shot direct; report direct session "$r" "$(path_type); $WAITED"; }
 case_relay() {
-  local r before
-  recreate_hbbs Y; before="$(paired hbbr)"; connect "$PASSWORD"; r=$(type_marker); shot relay
+  local r before lost
+  recreate_hbbs Y; before="$(paired hbbr)"; lost="$(unpaired)"; connect "$PASSWORD"; r=$(type_marker); shot relay
   [ "$(paired hbbr)" -gt "$before" ] || r="$r without a pair in hbbr"
+  lost=$(($(unpaired) - lost)); [ "$lost" = 0 ] || r="$r, hbbr lost $lost pairs"
   report relay session "$r" "$(path_type); $WAITED"
+}
+# Both sides of a pair ask hbbr with the same ID. The first one waits, the second one gets the pair. Two that wait are a lost pair.
+unpaired() { compose logs --no-color hbbr | { grep -oE 'New relay request [^ ]+' || true; } | sort | uniq -d | wc -l; }
+lost_pairs() { # address
+  docker run --rm --network proteodesk-lab_lab -v "$LAB/pairs.py:/pairs.py:ro" "$PYTHON" python /pairs.py "$1" "$(in_controller rustdesk --option key | tail -1)" "$PAIRS"
+}
+case_pairs() {
+  local lost
+  lost="$(lost_pairs hbbr)" || lost="no answer"
+  report pairs "0 lost" "$lost lost" "$PAIRS relayed connections whose two sides arrive at the same moment"
+  [ -z "${LAB_HBBS:-}" ] || return 0
+  # Shows why compose.yaml keeps the stock hbbr on one processor. How many it loses is luck, so this is no check.
+  docker run -d --rm --name "$FREE_RELAY" --network proteodesk-lab_lab -v proteodesk-lab_server-data:/root "$(docker inspect -f '{{.Config.Image}}' "$(compose ps -q hbbr)")" hbbr -k _ >/dev/null
+  sleep 2
+  lost="$(lost_pairs "$FREE_RELAY")" || lost="no answer"
+  docker rm -f "$FREE_RELAY" >/dev/null
+  echo "note | the stock hbbr on all processors | $lost of $PAIRS lost" | tee -a "$OUT/session-cases.txt"
 }
 case_wrong-password() { refusal wrong-password wrong-password 'Wrong password'; }
 case_wrong-key() {
