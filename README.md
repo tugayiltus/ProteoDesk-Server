@@ -1,3 +1,37 @@
+# ProteoDesk Server
+
+Self-hosted management for remote desktop clients. This repository holds the ID server and the relay of RustDesk with some changes, a management service and a web console. It works without a cloud service, and sign-in providers, mail and updates are optional.
+
+**There is no release yet.** Everything is built from source and tested on GitHub Actions. Do not use it in production.
+
+| Part | Folder | What it does |
+|---|---|---|
+| ID server `hbbs` and relay `hbbr` | `src` | Like the RustDesk server. `hbbs` can also ask the management service who may connect, and prefer relays by region |
+| Management service | `management/api` | Accounts, groups, devices, address books, connection rules, logs and updates. Rust and PostgreSQL |
+| Web console | `management/web` | Administration in the browser. Next.js, served as static files |
+| Update helper | `management/api`, `management/deploy` | Updates the containers of the server on their host and goes back when that fails |
+
+## What works today
+
+- Accounts, invitations, user groups, device groups and group administrators
+- Second factor with an app or by email, sign-in with OpenID Connect or an LDAP directory. Microsoft Entra ID and Active Directory are not tested with the real services
+- Personal and shared address books, with saved device passwords if an administrator allows them
+- Rules for who may connect to which device, and logs of connections, file transfers and alarms
+- Strategies, ID changes and ending sessions on devices with the ProteoDesk client
+- API tokens and a command line tool
+- Verified releases, update policies and server updates. They need signed releases, and none exist yet
+
+## Guides
+
+- [Server guide](docs/proteodesk/server/README.md): run and set up the services
+- [Web administration guide](docs/proteodesk/web/README.md): use the console
+
+The client is in [ProteoDesk](https://github.com/tugayiltus/ProteoDesk).
+
+ProteoDesk is an independent project and not made or supported by RustDesk. It uses the license of the RustDesk server, see [LICENSE](LICENSE). The text below comes from RustDesk and describes its server.
+
+---
+
 # RustDesk Server Program
 
 [![build](https://github.com/rustdesk/rustdesk-server/actions/workflows/build.yaml/badge.svg)](https://github.com/rustdesk/rustdesk-server/actions/workflows/build.yaml)
@@ -7,10 +41,6 @@
 [**Manual**](https://rustdesk.com/docs/en/self-host/)
 
 [**Configuration & environment variables**](docs/environment-variables.md)
-
-[**ProteoDesk server guide**](docs/proteodesk/server/README.md)
-
-[**ProteoDesk web administration guide**](docs/proteodesk/web/README.md)
 
 [**FAQ**](https://github.com/rustdesk/rustdesk/wiki/FAQ)
 

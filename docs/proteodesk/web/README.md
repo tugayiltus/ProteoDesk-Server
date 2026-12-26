@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Audience | Web administrators |
-| Status | First version: setup, sign-in, second factor, accounts, groups, devices, control roles, strategies, device IDs, connections, logs, update policies, address books and API tokens. There is no release yet |
+| Status | First version: setup, sign-in, second factor, accounts, groups, devices, control roles, strategies, device IDs, connections, logs, updates, address books and API tokens. There is no release yet |
 | Tested | Chromium and WebKit on macOS arm64, with the console from the [server guide](../server/README.md#run-the-console-for-a-test) |
 | Not tested | Firefox, Microsoft Edge, mobile browsers |
-| Last verified | 2026-12-24 |
+| Last verified | 2026-12-26 |
 
 The console is for administration only. Remote sessions stay in the native clients.
 
@@ -277,7 +277,7 @@ For up to about 40 seconds after the change, the device cannot be reached under 
 
 ## Plan updates
 
-There is no source for releases yet, so no device gets an update. The console keeps the policies and shows which versions are installed.
+There is no ProteoDesk release yet, so no device gets an update. The policies, releases and results below were tested with test releases. Only the ProteoDesk client for Windows installs updates.
 
 Open **Updates**. **Version distribution** counts the devices of each version, and **Installed versions** lists the devices with their state and policy. The versions come from the devices themselves. **Version history** shows each change. Group administrators see the devices in their groups and change nothing here.
 
@@ -301,6 +301,28 @@ A device takes its own policy, else the one of its device group, else the one fo
 | **Pinned to one version** | Stay on that version |
 
 Choose the mode and select **Save policy**. With **None, the next level counts** a group or a device has no policy of its own.
+
+### Add a release
+
+The server operator first [copies the release to the server](../server/README.md#provide-releases).
+
+1. Open **Updates** and find **Releases**.
+2. Enter the **Version in the update folder** and select **Add release**. A release without valid signatures is refused.
+3. For the mode **After approval by an administrator**, select **Approve**.
+
+**Pause** stops offering a release to all devices. **Resume** offers it again, also to devices where it failed. A device never gets an older version than its own.
+
+**Update results** lists each installation with its reason when it failed. Select **Only failed updates** to see those alone. A version that failed on a device is not offered to that device again until an administrator starts it or resumes the release. In the mode **In stages** too many failures pause the release.
+
+### Update the server
+
+This needs the [update helper](../server/README.md#update-the-server-with-the-helper). Without it, the page says **No update helper is configured, so the server has to be updated on its host.**
+
+1. Enter the **New version of the server** and select **Check version**.
+2. If the version changes the database for good, read the warning and confirm it.
+3. Select **Update the server to** with the version.
+
+The console cannot be reached for a moment, and sessions over the relay of this server break. The page then shows the result. **Go back to the version from before** is possible for 24 hours. When the update changed the database, everything stored since then is lost.
 
 ## Let someone manage one group
 
@@ -382,7 +404,7 @@ Put only tokens with **Enroll devices** alone on the machines that you set up. T
 
 A token does not end with a new password or with **End sessions**. It is **Suspended** while the account that created it is disabled or is no longer an administrator, and works again afterwards. Revoke it when it is no longer needed.
 
-To use a token, see the [client deployment guide](../../../../client/docs/proteodesk/client/README.md) and the [command line tool](../server/README.md#assign-devices-from-a-script).
+To use a token, see the [client deployment guide](https://github.com/tugayiltus/ProteoDesk/blob/proteodesk/develop/docs/proteodesk/client/README.md) and the [command line tool](../server/README.md#assign-devices-from-a-script).
 
 ## Problems
 
@@ -397,4 +419,4 @@ To use a token, see the [client deployment guide](../../../../client/docs/proteo
 
 ## Not available yet
 
-Update sources, approvals of versions and the progress of installations have no page yet.
+Releases cannot be downloaded or uploaded in the console. The server operator copies them to the server.

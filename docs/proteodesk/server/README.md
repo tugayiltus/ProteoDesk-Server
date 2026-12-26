@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Audience | Server operators |
-| Status | Baseline. ProteoDesk has no server release yet |
-| Tested | Stock RustDesk server 1.1.16 containers with stock client 1.5.5, Linux arm64, on an isolated network. Management API and console: macOS arm64 with PostgreSQL 17 and Caddy 2 |
-| Last verified | 2026-12-24 |
+| Status | Built from source. ProteoDesk has no server release yet |
+| Tested | Stock RustDesk server 1.1.16 containers with stock client 1.5.5, Linux arm64, on an isolated network. Management API and console: macOS arm64 and Linux with PostgreSQL 17 and Caddy 2. Relay regions and the update helper: containers on Linux |
+| Last verified | 2026-12-26 |
 
-This repository starts from the RustDesk server source. Today it provides the stock ID server `hbbs` and relay server `hbbr`. A first version of the management API and the web console can be built from source. There is no ProteoDesk installer yet.
+This repository starts from the RustDesk server source. It holds the ID server `hbbs`, the relay server `hbbr`, the management API and the web console. All of them can be built from source. There is no ProteoDesk installer yet.
 
 ## Run the stock servers for a test
 
@@ -93,6 +93,9 @@ Prerequisites: Rust 1.100 or newer, a C compiler, Docker and `curl`. Run all ste
 | `PROTEODESK_PUBLIC_ADDRESS` | The `https://` address where people and clients reach the console and the API, for example `https://remote.example.com`. Enter the same text as **API server** in the clients. Sign-in with a provider needs it |
 | `PROTEODESK_PROVIDER_CA_FILE` | File with certificates in PEM format. The API then trusts only these for sign-in providers and the LDAP directory, and no longer those of the operating system. Only for your own certificate authority |
 | `PROTEODESK_MAX_BOOK_ENTRIES` | Most entries in one address book, personal ones included. A number above 0. Default: no limit |
+| `PROTEODESK_UPDATE_FOLDER` | Folder for releases. Without it, no release can be added. See [releases](#provide-releases) |
+| `PROTEODESK_UPDATE_ROOT_FILE` | Root of trust for releases, a JSON file. Needed with `PROTEODESK_UPDATE_FOLDER` |
+| `PROTEODESK_HELPER_SOCKET` | Socket of the update helper. Without it, the console cannot update the server. See [the update helper](#update-the-server-with-the-helper) |
 
 Without `PROTEODESK_TRUSTED_PROXY`, everyone behind the proxy shares one address for the sign-in limit. Never set it to an address that other people can send from.
 
@@ -100,7 +103,7 @@ After 10 failed sign-ins for one user name from one address, that pair must wait
 
 A lower `PROTEODESK_MAX_BOOK_ENTRIES` deletes nothing. A book above it only takes no new entries.
 
-The audit log holds who created, shared, renamed or deleted a shared address book. It does not hold changes of entries and tags in any address book. Device passwords that a client sends with an address book entry are not stored.
+The audit log holds who created, shared, renamed or deleted a shared address book. It does not hold changes of entries and tags in any address book. Device passwords that a client sends with an address book entry are stored only when an administrator [allows it](../web/README.md#save-device-passwords-in-address-books).
 
 The audit log cannot be changed through the API. The database owner can still remove that protection, so limit who has the database password.
 
@@ -172,6 +175,59 @@ Expected result: the log of `hbbs` says `connection admission: on`. A client wit
 
 To go back, start `hbbs` without both settings. A stock client that is signed in to an account can then not connect over TCP and shows `Failed to secure tcp`, as with the stock `hbbs`. Sign out of the account in the client first.
 
+## Prefer relays by region
+
+With several relays, the changed `hbbs` can prefer those near the devices. Without this option it works as before.
+
+1. Write a file, for example `regions.json`:
+
+   ```json
+   {
+     "regions": [
+       { "name": "west", "networks": ["10.1.0.0/16"], "relays": ["relay-west.example.com:21117"] },
+       { "name": "east", "networks": ["10.2.0.0/16"], "relays": ["relay-east.example.com:21117"] }
+     ]
+   }
+   ```
+
+2. Start `hbbs` with all relays and the file: `hbbs -k _ -r relay-west.example.com:21117,relay-east.example.com:21117 --relay-regions regions.json`
+
+Each relay in the file must be written exactly as in `-r`. A file with an error stops the start and names the error.
+
+The network of the controlled device decides, then the network of the caller. The most specific network counts. When no relay of the region can be reached, `hbbs` gives any other relay that can. A session does not move to another relay: it breaks with its relay, and the next connection gets one that works.
+
+## Provide releases
+
+There is no ProteoDesk release and no signing key yet, so this part has been tested only with test keys.
+
+The API takes a release only from a folder on the server and only with valid signatures.
+
+1. Set `PROTEODESK_UPDATE_FOLDER` to a folder that only the account of the API can change, and `PROTEODESK_UPDATE_ROOT_FILE` to the root of trust. Restart the API.
+2. Copy the folders `metadata` and `targets` of the release into the folder `incoming` in it.
+3. Add the version in the console, see [releases](../web/README.md#add-a-release).
+
+Do not change the other folders. The protection against older releases depends on them.
+
+## Update the server with the helper
+
+The helper replaces the containers of the server on a Linux host with Docker Compose. It makes a backup, tests it, replaces the containers, checks them and goes back when a step fails. It was tested with containers and test keys. It has not been tested on a real host with `systemd`.
+
+It needs a folder with `compose.yaml` and `images.env`, and runs as `root`. The file `management/deploy/proteodesk-helper.service` is the service for `systemd`.
+
+| Setting | Meaning |
+|---|---|
+| `PROTEODESK_INSTALLATION` | Folder with `compose.yaml` and `images.env` |
+| `PROTEODESK_HELPER_CALLER` | User ID of the management service. Nobody else except `root` gets an answer |
+| `PROTEODESK_HELPER_FOLDER` | Folder for releases, backups and the history. Closed for other users |
+| `PROTEODESK_UPDATE_ROOT_FILE` | Root of trust for releases |
+| `PROTEODESK_HELPER_SOCKET` | Socket. Default `/run/proteodesk-helper/helper.sock`. Give the API the same value |
+
+On the host, `proteodesk-helper status` and `proteodesk-helper history` show the state, `check <version>` tests a release, `apply <version>` installs it and `recover <update>` goes back.
+
+- Sessions over the relay of this server break during an update. The helper does not wait for a maintenance window.
+- Data that is stored after the backup is lost when the database is restored.
+- The helper does not update itself and does not put back the files of `hbbs`.
+
 ## Assign devices from a script
 
 The program `proteodesk` gives devices an owner, a device group or an entry in a shared address book. It is built together with the API and works from any computer that reaches the server.
@@ -223,6 +279,6 @@ A server for real use needs a host name with a trusted certificate. That setup h
 
 ## Not available yet
 
-The console keeps update policies and shows installed versions, see the [web guide](../web/README.md#plan-updates). Nothing checks for or installs ProteoDesk updates today. The stock `hbbs` source asks `api.rustdesk.com` for a new version at start and once a day, and only logs the answer. In the isolated test, without internet access, `hbbs` worked normally.
+There is no ProteoDesk release, no signing key and no download of releases from the internet. Server updates from an image file without a network are not possible yet. The stock `hbbs` source asks `api.rustdesk.com` for a new version at start and once a day, and only logs the answer. In the isolated test, without internet access, `hbbs` worked normally.
 
-TLS with a trusted certificate, a reverse proxy on Linux, public network ports, health checks, backup and restore, upgrade and rollback have no tested ProteoDesk procedure. For stock server options see [environment variables](../../environment-variables.md).
+TLS with a trusted certificate, a reverse proxy on Linux, public network ports, health checks, and backup and restore by hand have no tested ProteoDesk procedure. For stock server options see [environment variables](../../environment-variables.md).
