@@ -223,3 +223,62 @@ test("an administrator updates the server and goes back", async ({ page }) => {
   await expect(server).toContainText("Installed version: 1.5.5");
   await expectAccessible(page);
 });
+
+test("an update of the server waits for its maintenance window or needs a reason", async ({ page }) => {
+  await signIn(page, ADMIN);
+  // Only the helper is missing in these tests. The first answers about the window come from the service itself.
+  const orders: unknown[] = [];
+  await page.route("**/admin/v1/updates/server", async (route) => {
+    if (route.request().method() === "POST") orders.push(route.request().postDataJSON());
+    await route.fulfill({ json: { helper: true, version: "1.5.5", run: null } });
+  });
+  await page.route("**/admin/v1/updates/server/check", (route) =>
+    route.fulfill({ json: { version: "1.5.6", lasting_changes: false } }),
+  );
+  await goTo(page, "Updates");
+  const server = page.getByRole("region", { name: "Server", exact: true });
+  const maintenance = page.getByRole("region", { name: "Maintenance window" });
+  const limit = maintenance.getByRole("checkbox", { name: "Update the server only in a window" });
+  await expect(limit).not.toBeChecked();
+  await limit.focus();
+  await page.keyboard.press("Space");
+  await maintenance.getByRole("button", { name: "Save window" }).click();
+  await expect(maintenance.getByRole("alert")).toContainText("different days");
+  await maintenance.getByRole("checkbox", { name: "Sunday" }).click();
+  await maintenance.getByLabel("Time zone").fill("Europe/Atlantis");
+  await maintenance.getByRole("button", { name: "Save window" }).click();
+  await expect(maintenance.getByRole("alert")).toContainText("time zone needs a name");
+
+  // A window that the service kept would also count for the tests that run at the same time.
+  const state = { window: null as unknown, open: true };
+  await page.route("**/admin/v1/updates/server/window", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: state });
+      return;
+    }
+    Object.assign(state, route.request().postDataJSON(), { open: false });
+    await route.fulfill({ status: 204 });
+  });
+  await maintenance.getByLabel("Time zone").fill("Europe/Istanbul");
+  await maintenance.getByLabel("From", { exact: true }).fill("23:00");
+  await maintenance.getByLabel("To", { exact: true }).fill("05:00");
+  await maintenance.getByRole("button", { name: "Save window" }).click();
+  await expect(maintenance.getByRole("status")).toHaveText("Saved");
+  await expect(maintenance).toContainText("The window is closed now.");
+  expect(state.window).toEqual({ days: [7], from: "23:00", to: "05:00", time_zone: "Europe/Istanbul" });
+
+  await server.getByLabel("New version of the server").fill("1.5.6");
+  await server.getByRole("button", { name: "Check version" }).click();
+  const start = server.getByRole("button", { name: "Update the server to 1.5.6" });
+  await expect(start).toBeDisabled();
+  await server.getByLabel("Reason to update outside of the maintenance window").fill("Urgent fix");
+  await expectAccessible(page);
+  await start.click();
+  await expect(start).toHaveCount(0);
+  expect(orders).toEqual([{ version: "1.5.6", accept_lasting_changes: false, outside_window: "Urgent fix" }]);
+
+  await limit.click();
+  await maintenance.getByRole("button", { name: "Save window" }).click();
+  await expect(maintenance).not.toContainText("The window is closed now.");
+  expect(state.window).toBeNull();
+});

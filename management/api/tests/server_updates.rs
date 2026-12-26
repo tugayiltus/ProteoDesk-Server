@@ -9,14 +9,18 @@ use std::sync::{Arc, Mutex};
 use axum::http::{Method, StatusCode};
 use common::{Console, PASSWORD, add_user, admin};
 use proteodesk_management::ask_helper;
+use proteodesk_management::maintenance::{self, Window};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tempfile::TempDir;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 
 const SERVER: &str = "/updates/server";
 const CHECK: &str = "/updates/server/check";
 const HISTORY: &str = "/updates/server/history";
 const RECOVER: &str = "/updates/server/recover";
+const WINDOW: &str = "/updates/server/window";
 const ID: &str = "7b0f1a52-6a52-4c39-9d0e-0d2f3a1f5c11";
 
 /// Gives always the same answer, or none, and keeps the requests.
@@ -157,6 +161,8 @@ async fn only_global_administrators_reach_the_helper(pool: PgPool) {
         (Method::POST, CHECK, json!({ "version": "1.5.5" })),
         (Method::POST, SERVER, json!({ "version": "1.5.5" })),
         (Method::POST, RECOVER, json!({ "id": ID })),
+        (Method::GET, WINDOW, Value::Null),
+        (Method::PUT, WINDOW, json!({ "window": null })),
     ] {
         assert_eq!(ada.call(method, path, body).await.status, StatusCode::FORBIDDEN, "{path}");
     }
@@ -178,4 +184,160 @@ async fn a_missing_helper_is_told(pool: PgPool) {
     let silent = root.get(SERVER).await;
     let expected = (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "The update helper does not answer" }));
     assert_eq!((silent.status, silent.body), expected);
+}
+
+/// A window on every day that starts and ends so many hours from now.
+fn window(from: i64, to: i64) -> Value {
+    let time = |hours: i64| {
+        let time = OffsetDateTime::now_utc() + Duration::hours(hours);
+        format!("{:02}:{:02}", time.hour(), time.minute())
+    };
+    json!({ "days": [1, 2, 3, 4, 5, 6, 7], "from": time(from), "to": time(to), "time_zone": "UTC" })
+}
+
+async fn set(console: &Console, window: &Value) -> StatusCode {
+    console.call(Method::PUT, WINDOW, json!({ "window": window })).await.status
+}
+
+#[sqlx::test]
+async fn an_update_waits_for_the_window_or_names_a_reason(pool: PgPool) {
+    let stand = Stand::new(&pool).await;
+    stand.answers(json!({ "run": { "id": ID, "version": "1.5.5" } }));
+    assert_eq!(stand.root.get(WINDOW).await.body, json!({ "window": null, "open": true }));
+
+    let closed = window(2, 4);
+    assert_eq!(set(&stand.root, &closed).await, StatusCode::NO_CONTENT);
+    let event = stand.last_event().await;
+    assert_eq!(
+        (&event["action"], &event["changes"]),
+        (&json!("server_update.window_set"), &json!({ "window": { "from": null, "to": closed } }))
+    );
+    assert_eq!(stand.root.get(WINDOW).await.body, json!({ "window": closed, "open": false }));
+
+    for wish in [
+        json!({ "version": "1.5.5" }),
+        json!({ "version": "1.5.5", "outside_window": " \n " }),
+        json!({ "version": "1.5.5", "accept_lasting_changes": true }),
+    ] {
+        let refused = stand.root.post(SERVER, wish).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT);
+        assert!(
+            refused.body["error"].as_str().unwrap().contains("maintenance window is closed"),
+            "{}",
+            refused.body
+        );
+        let event = stand.last_event().await;
+        assert_eq!((&event["action"], &event["target"]), (&json!("server_update.refused"), &json!("1.5.5")));
+        assert_eq!(event["changes"]["reason"], refused.body["error"]);
+    }
+    assert_eq!(stand.requests(), [] as [Value; 0]);
+
+    // The reason is on record, and the helper gets the same request as always.
+    let urgent = json!({ "version": "1.5.5", "outside_window": "urgent\u{7} fix" });
+    assert_eq!(stand.root.post(SERVER, urgent).await.status, StatusCode::OK);
+    let event = stand.last_event().await;
+    assert_eq!(
+        (&event["action"], &event["changes"]),
+        (
+            &json!("server_update.ordered"),
+            &json!({ "accept_lasting_changes": false, "outside_window": "urgent fix" })
+        )
+    );
+    let [request] = stand.requests().try_into().unwrap();
+    assert_eq!((&request["request"], &request["outside_window"]), (&json!("apply"), &Value::Null));
+    // Going back does not wait.
+    assert_eq!(stand.root.post(RECOVER, json!({ "id": ID })).await.status, StatusCode::OK);
+
+    assert_eq!(set(&stand.root, &window(-2, 2)).await, StatusCode::NO_CONTENT);
+    assert_eq!(stand.root.get(WINDOW).await.body["open"], true);
+    assert_eq!(stand.root.post(SERVER, json!({ "version": "1.5.5" })).await.status, StatusCode::OK);
+    let event = stand.last_event().await;
+    assert_eq!(event["changes"], json!({ "accept_lasting_changes": false }));
+
+    assert_eq!(set(&stand.root, &closed).await, StatusCode::NO_CONTENT);
+    assert_eq!(set(&stand.root, &Value::Null).await, StatusCode::NO_CONTENT);
+    assert_eq!(stand.root.post(SERVER, json!({ "version": "1.5.5" })).await.status, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn a_window_needs_days_times_and_a_known_time_zone(pool: PgPool) {
+    let root = admin(&pool).await;
+    for (part, wrong) in [
+        ("days", json!([])),
+        ("days", json!([8])),
+        ("days", json!([1, 1])),
+        ("from", json!("24:00")),
+        ("to", json!("20:00")),
+        ("time_zone", json!("Europe/Atlantis")),
+        ("time_zone", json!("")),
+        ("zone", json!("UTC")),
+    ] {
+        let mut window = json!({ "days": [6], "from": "20:00", "to": "04:00", "time_zone": "Europe/Istanbul" });
+        window[part] = wrong;
+        assert_eq!(set(&root, &window).await, StatusCode::BAD_REQUEST, "{window}");
+    }
+    assert_eq!(root.call(Method::PUT, WINDOW, json!({})).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(root.get(WINDOW).await.body["window"], Value::Null);
+}
+
+/// The days, both times, and moments with whether the window is open.
+type Case = (&'static [u8], &'static str, &'static str, &'static [(&'static str, bool)]);
+
+/// The clocks in Berlin go from 02:00 to 03:00 on 2026-03-29 and from 03:00 back to 02:00 on 2026-10-25.
+#[sqlx::test]
+async fn a_window_follows_the_clocks_of_its_time_zone(pool: PgPool) {
+    let all: &'static [u8] = &[1, 2, 3, 4, 5, 6, 7];
+    let cases: [Case; 3] = [
+        // Saturday night, over midnight and over the change.
+        (
+            &[6],
+            "22:00",
+            "04:00",
+            &[
+                ("2026-03-28T20:59:59Z", false),
+                ("2026-03-28T21:00:00Z", true),
+                ("2026-03-29T01:59:59Z", true),
+                ("2026-03-29T02:00:00Z", false),
+                ("2026-03-29T20:30:00Z", false),
+                ("2026-04-04T19:59:59Z", false),
+                ("2026-04-04T20:00:00Z", true),
+            ],
+        ),
+        // Its start does not exist on this day.
+        (
+            all,
+            "02:30",
+            "04:00",
+            &[
+                ("2026-03-29T00:59:59Z", false),
+                ("2026-03-29T01:00:00Z", true),
+                ("2026-03-29T01:59:59Z", true),
+                ("2026-03-29T02:00:00Z", false),
+            ],
+        ),
+        // The hour that comes twice.
+        (
+            all,
+            "02:00",
+            "03:00",
+            &[
+                ("2026-10-24T23:59:59Z", false),
+                ("2026-10-25T00:00:00Z", true),
+                ("2026-10-25T01:59:59Z", true),
+                ("2026-10-25T02:00:00Z", false),
+            ],
+        ),
+    ];
+    for (days, from, to, moments) in cases {
+        let window = Window {
+            days: days.to_vec(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            time_zone: "Europe/Berlin".to_owned(),
+        };
+        for (moment, expected) in moments {
+            let now = OffsetDateTime::parse(moment, &Rfc3339).unwrap();
+            assert_eq!(maintenance::is_open(&pool, &window, now).await.unwrap(), *expected, "{from} {moment}");
+        }
+    }
 }

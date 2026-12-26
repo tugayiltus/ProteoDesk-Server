@@ -19,6 +19,7 @@ mod groups;
 mod http;
 mod logs;
 mod mail;
+pub mod maintenance;
 mod notes;
 mod offers;
 mod openid;
@@ -126,6 +127,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/updates/server/check", post(server_updates::check))
         .route("/updates/server/history", get(server_updates::history))
         .route("/updates/server/recover", post(server_updates::recover))
+        .route("/updates/server/window", get(maintenance::window).put(maintenance::set_window))
         .route("/devices/{id}/update", post(offers::start))
         .route("/updates/devices", get(updates::installed))
         .route("/updates/versions", get(updates::versions))
