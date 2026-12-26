@@ -283,7 +283,7 @@ works 'in the empty environment'
 
 sql "UPDATE users SET password_hash = (SELECT password_hash FROM users WHERE username = 'leaver') WHERE username = 'root'"
 broken 'a login with another password in the database' journey login
-sql "UPDATE devices SET public_key = sha256(public_key) WHERE rustdesk_id = '100000001'"
+sql "UPDATE devices SET public_key = 'other' WHERE rustdesk_id = '100000001'"
 broken 'a device proof with another key in the database' journey proof
 sql "UPDATE sealed_secrets SET sealed = set_byte(sealed, 20, get_byte(sealed, 20) # 1)"
 broken 'a changed sealed secret' journey secret
