@@ -89,6 +89,56 @@ async fn the_newest_release_that_fits_is_offered(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_mixed_fleet_gets_only_packages_that_fit(pool: PgPool) {
+    let lab = Lab::enrolled(&pool).await;
+    set(&lab, "stable", json!({ "mode": "automatic" })).await;
+    let package =
+        |[platform, architecture, kind]: [&str; 3], file: &str| json!({ "platform": platform, "architecture": architecture, "kind": kind, "file": file });
+    let exe = ["windows", "x86_64", "exe"];
+    let arm = ["macos", "aarch64", "dmg"];
+    let intel = ["macos", "x86_64", "dmg"];
+    let deb = ["linux", "x86_64", "deb"];
+    // The step to 1.6 is for all but Intel Macs, and 1.7 can only be installed over it and leaves out Linux.
+    let steps = [
+        (
+            "1.6.0",
+            "1.4.0",
+            vec![package(MSI, "6.msi"), package(exe, "6.exe"), package(arm, "6.dmg"), package(deb, "6.deb")],
+        ),
+        (
+            "1.7.0",
+            "1.6.0",
+            vec![package(MSI, "7.msi"), package(arm, "7-arm.dmg"), package(intel, "7-intel.dmg")],
+        ),
+    ];
+    for (version, from, packages) in steps {
+        let manifest = json!({ "security": false, "updates_from": from, "packages": packages });
+        sqlx::query("INSERT INTO update_releases (version, channel, manifest) VALUES ($1, 'stable', $2)")
+            .bind(version)
+            .bind(manifest)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (version, machine, file) in [
+        ("1.3.9", MSI, None),
+        ("1.4.0", MSI, Some("6.msi")),
+        ("1.5.4", exe, Some("6.exe")),
+        ("1.5.4", arm, Some("6.dmg")),
+        ("1.5.4", intel, None),
+        ("1.5.4", deb, Some("6.deb")),
+        ("1.6.0", MSI, Some("7.msi")),
+        ("1.6.0", exe, None),
+        ("1.6.0", arm, Some("7-arm.dmg")),
+        ("1.6.0", intel, Some("7-intel.dmg")),
+        ("1.6.0", deb, None),
+        ("1.7.0", MSI, None),
+    ] {
+        assert_eq!(ask(&lab, version, machine).await["file"], json!(file), "{version} {machine:?}");
+    }
+}
+
+#[sqlx::test]
 async fn each_mode_offers_only_what_it_allows(pool: PgPool) {
     let lab = Lab::enrolled(&pool).await;
     release(&pool, "1.5.5", "stable", true).await;
