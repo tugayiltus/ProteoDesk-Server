@@ -186,6 +186,8 @@ restore_old
 check 'another move after the way back' migrate
 check 'the import knows all devices' says "added=0 known=$((DEVICES - 1))"
 check 'no device is there twice' all_imported
+# The write-ahead log can have every page, and SQLite would then read all devices from it.
+sudo rm -f "$old/db_v2.sqlite3-wal"
 sudo tee "$old/db_v2.sqlite3" >/dev/null <<<damaged
 check 'a damaged old server is not taken back silently' refused 'are not usable' go_back
 sudo chmod 777 "$area/stock"
