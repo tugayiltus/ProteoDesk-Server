@@ -611,7 +611,7 @@ def test_file(name: str) -> str:
     if name in DISCONNECT_MUTANTS:
         return "disconnects"
     if name in OFFER_MUTANTS:
-        return "offers"
+        return "releases" if name.startswith("offer: file ") else "offers"
     if name in RELEASE_MUTANTS:
         return "releases"
     if name in UPDATE_MUTANTS:
