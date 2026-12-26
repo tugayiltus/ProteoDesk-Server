@@ -1,0 +1,61 @@
+# The laboratory of ../lab with the management service, its database and the console on the same network.
+# Used after ../lab/compose.yaml and ../lab/hbbs.yaml, so relative paths start in ../lab. See run.sh for the variables.
+x-server: &server
+  dns: ["192.0.2.53"] # Nobody answers there, but run.sh sees the question.
+  restart: unless-stopped
+
+services:
+  database:
+    <<: *server
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment: { POSTGRES_PASSWORD: synthetic }
+    networks: { lab: { ipv4_address: 172.31.77.10 } }
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], interval: 1s, retries: 60 }
+  management:
+    <<: *server
+    image: debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+    user: "${STANDALONE_USER:?}"
+    command: ["/service", "serve"]
+    environment:
+      DATABASE_URL: postgres://postgres:synthetic@database/postgres
+      PROTEODESK_LISTEN: 0.0.0.0:21114
+      PROTEODESK_PUBLIC_ADDRESS: https://api:21115
+      PROTEODESK_SECRETS_KEY_FILE: /secrets-key
+      PROTEODESK_SERVICE_SECRET:
+      PROTEODESK_TRUSTED_PROXY: 172.31.77.12
+    volumes:
+      - ${STANDALONE_SERVICE:?}:/service:ro
+      - ${STANDALONE_WORK:?}/secrets-key:/secrets-key:ro
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    networks: { lab: { ipv4_address: 172.31.77.11 } }
+    depends_on: { database: { condition: service_healthy } }
+  caddy:
+    <<: *server
+    image: caddy:2-alpine
+    environment: { PROTEODESK_SITE: "https://localhost:8443", PROTEODESK_API: "management:21114" }
+    volumes:
+      - ../standalone/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../web/Caddyfile:/etc/caddy/console.Caddyfile:ro
+      - ../../web/out:/srv:ro
+    networks: { lab: { ipv4_address: 172.31.77.12, aliases: [api] } }
+  hbbs:
+    <<: *server
+    networks: { lab: { ipv4_address: 172.31.77.13 } }
+  hbbr:
+    <<: *server
+    volumes: ["./target/hbbs/hbbr:/usr/bin/hbbr:ro"]
+    networks: { lab: { ipv4_address: 172.31.77.14 } }
+  target:
+    <<: *server
+    networks: { lab: { ipv4_address: 172.31.77.15 } }
+  controller:
+    <<: *server
+    networks: { lab: { ipv4_address: 172.31.77.16 } }
+
+networks:
+  lab:
+    # An internal network has no way out at all, so an attempt to leave would never become a packet. This one has a way
+    # out, and run.sh records and refuses what takes it.
+    internal: false
+    driver_opts: { com.docker.network.bridge.name: pd-standalone }
+    ipam: { config: [{ subnet: 172.31.77.0/24 }] }

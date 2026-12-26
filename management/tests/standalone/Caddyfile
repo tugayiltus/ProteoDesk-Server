@@ -1,0 +1,9 @@
+# The laboratory addresses of ../lab/management.sh, and the console with its own file.
+http://:21114 {
+	reverse_proxy management:21114
+}
+https://api:21115 {
+	tls internal
+	reverse_proxy management:21114
+}
+import /etc/caddy/console.Caddyfile

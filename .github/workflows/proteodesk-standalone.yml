@@ -1,0 +1,66 @@
+name: proteodesk-standalone
+
+# The whole installation without internet: set up, upgrade, restart. Slow, so it runs at night and by hand.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [proteodesk/develop]
+    paths:
+      - src/**
+      - management/tests/standalone/**
+      - .github/workflows/proteodesk-standalone.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+jobs:
+  journey:
+    runs-on: ubuntu-24.04-arm # The pinned client package and images are arm64.
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash # With pipefail, so tee does not hide a failure.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The journey starts with an older version.
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: management/web/package-lock.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            management/api/target
+          key: standalone-service-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('management/api/Cargo.lock') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/hbbs
+          key: laboratory-hbbs-${{ hashFiles('Cargo.*', 'build.rs', 'src/**', 'libs/**', 'management/tests/lab/build-hbbs.sh') }} # As in proteodesk-laboratory.yml.
+      - run: |
+          mkdir -p management/tests/standalone/target
+          management/tests/standalone/run.sh 2>&1 | tee management/tests/standalone/target/output.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standalone
+          path: |
+            management/tests/standalone/target/*.log
+            management/tests/standalone/target/target
+            management/tests/standalone/target/controller
