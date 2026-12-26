@@ -31,6 +31,9 @@ SETTINGS = INSTALLATION / ".env"
 CLIENTS = ["docker", "compose", "-f", str(LAB / "compose.yaml"), "-f", str(HERE / "clients.yaml")]
 # hbbs asks for the key at the first heartbeat and knows the address after the next one, at most 15 seconds later.
 HEARTBEAT = 16
+NETWORK = "proteodesk-lab_lab"
+# The network that Docker always has. It cannot reach the network of the clients.
+OTHER_NETWORK = "bridge"
 
 
 def compose(*arguments: str, passed: bool = True) -> subprocess.CompletedProcess[str]:
@@ -63,6 +66,13 @@ def closed(port: int) -> bool:
 def relayed() -> int:
     """hbbr reports a pair when both sides of a relayed session have arrived."""
     return compose("logs", "hbbr").stdout.count("got paired")
+
+
+def move(source: str, destination: str) -> None:
+    """Put the controller into another network."""
+    subprocess.run(["docker", "network", "disconnect", source, CONTROLLER[2]], check=True)
+    subprocess.run(["docker", "network", "connect", destination, CONTROLLER[2]], check=True)
+    time.sleep(HEARTBEAT)
 
 
 def files() -> dict[str, tuple]:
@@ -162,7 +172,7 @@ def main() -> int:
 
     start_clients()
     target = rustdesk(TARGET, "--get-id")[1]
-    check("the target registers with hbbs", wait(lambda: registrations() > 0, 60), "")
+    check("the target registers with hbbs", wait(lambda: f"update_pk {target} " in compose("logs", "hbbs").stdout, 60), "")
     time.sleep(HEARTBEAT)
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "bob", "--device_group_name", "Machines"]):
         done, text = rustdesk(TARGET, *arguments)
@@ -175,9 +185,15 @@ def main() -> int:
     kept = SETTINGS.read_bytes()
     SETTINGS.write_bytes(kept + b"PROTEODESK_ALWAYS_USE_RELAY=Y\n")
     check("the target registers after the change of a setting", registered(lambda: compose("up", "-d")), "")
-    session("always over the relay", console, target, relay=True)
+    # The effect of the setting is a case of the laboratory. Here both clients have the same address for hbbs, which
+    # then always lets them try the direct way first.
+    check("the setting reaches hbbs", "ALWAYS_USE_RELAY=Y" in compose("logs", "hbbs").stdout, "")
     SETTINGS.write_bytes(kept)
     check("the target registers after the setting is back", registered(lambda: compose("up", "-d")), "")
+
+    move(NETWORK, OTHER_NETWORK)
+    session("without a direct way", console, target, relay=True)
+    move(OTHER_NETWORK, NETWORK)
 
     known, before = state(console), files()
     for step, change in (("after a restart", [["restart"]]), ("after down and up", [["down"], ["up", "-d"]])):

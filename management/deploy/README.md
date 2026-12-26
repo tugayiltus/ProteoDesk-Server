@@ -110,7 +110,7 @@ sudo cat /srv/proteodesk/data/id_ed25519.pub
 Run these commands in `/srv/proteodesk`.
 
 - Send every session over the relay: add the line `PROTEODESK_ALWAYS_USE_RELAY=Y` to `.env`, then run
-  `sudo docker compose up -d`.
+  `sudo docker compose up -d`. Two devices behind the same public address still connect directly if they can.
 - Another network uses the addresses `172.31.253.0/24`: add the first three parts of a free network to `.env`, such as
   `PROTEODESK_SUBNET=172.31.200`, before the first start.
 - New certificate: write the new files over `keys/server.crt` and `keys/server.key` with `sudo tee`, which keeps their
