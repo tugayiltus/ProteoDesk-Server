@@ -20,7 +20,7 @@ use tracing_subscriber::EnvFilter;
 const DEFAULT_LISTEN: &str = "127.0.0.1:21114";
 /// How many new connections may wait until they are accepted. When more devices come back at once, for example after a
 /// restart, the system drops their connections and they try again a second later. `net.core.somaxconn` can lower it.
-const WAITING_CONNECTIONS: u32 = 128;
+const WAITING_CONNECTIONS: u32 = 4096;
 const USAGE: &str = "usage: proteodesk-management serve | setup-code | recover-admin USER-NAME | secrets-key | reseal-secrets";
 
 #[tokio::main]

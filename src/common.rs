@@ -27,7 +27,7 @@ pub fn parse_bind_address(value: &str) -> Result<Option<IpAddr>> {
 
 /// How many new connections may wait until they are accepted. When more devices come back at once, for example after a
 /// restart, the system drops their connections and they try again a second later. `net.core.somaxconn` can lower it.
-const WAITING_CONNECTIONS: i32 = 128;
+const WAITING_CONNECTIONS: i32 = 4096;
 
 pub async fn listen_tcp(
     bind_addr: Option<IpAddr>,
