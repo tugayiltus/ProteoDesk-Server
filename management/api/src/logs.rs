@@ -33,7 +33,7 @@ const CSV_QUEUE: Duration = Duration::from_secs(5);
 /// Which rows of a log are wanted.
 #[derive(Deserialize)]
 pub struct Filter {
-    /// The RustDesk ID of a device, or the target of an administrative action.
+    /// The ID of a device, or the target of an administrative action.
     device: Option<String>,
 }
 

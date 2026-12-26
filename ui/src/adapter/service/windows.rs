@@ -18,10 +18,10 @@ impl IDesktopService for WindowsDesktopService {
         call(
             [
                 "echo.",
-                "%nssm% stop hbbr",
-                "%nssm% remove hbbr confirm",
-                "%nssm% stop hbbs",
-                "%nssm% remove hbbs confirm",
+                "%nssm% stop proteodesk-hbbr",
+                "%nssm% remove proteodesk-hbbr confirm",
+                "%nssm% stop proteodesk-hbbs",
+                "%nssm% remove proteodesk-hbbs confirm",
                 "mkdir logs",
                 "echo.",
                 "service\\run.cmd hbbs",
@@ -38,11 +38,11 @@ impl IDesktopService for WindowsDesktopService {
         call(
             [
                 "echo.",
-                "%nssm% stop hbbr",
-                "%nssm% remove hbbr confirm",
+                "%nssm% stop proteodesk-hbbr",
+                "%nssm% remove proteodesk-hbbr confirm",
                 "echo.",
-                "%nssm% stop hbbs",
-                "%nssm% remove hbbs confirm",
+                "%nssm% stop proteodesk-hbbs",
+                "%nssm% remove proteodesk-hbbs confirm",
                 "echo.",
                 "@ping 127.1 -n 3 >nul",
             ]
@@ -51,17 +51,17 @@ impl IDesktopService for WindowsDesktopService {
         self.check();
     }
     fn restart(&mut self) {
-        nssm(["restart", "hbbs"].map(|x| x.to_owned()));
-        nssm(["restart", "hbbr"].map(|x| x.to_owned()));
+        nssm(["restart", "proteodesk-hbbs"].map(|x| x.to_owned()));
+        nssm(["restart", "proteodesk-hbbr"].map(|x| x.to_owned()));
         self.check();
     }
     fn pause(&mut self) {
         call(
             [
                 "echo.",
-                "%nssm% stop hbbr",
+                "%nssm% stop proteodesk-hbbr",
                 "echo.",
-                "%nssm% stop hbbs",
+                "%nssm% stop proteodesk-hbbs",
                 "echo.",
                 "@ping 127.1 -n 3 >nul",
             ]
@@ -70,7 +70,7 @@ impl IDesktopService for WindowsDesktopService {
         self.check();
     }
     fn check(&mut self) -> DesktopServiceState {
-        self.state = match service_status("hbbs").as_str() {
+        self.state = match service_status("proteodesk-hbbs").as_str() {
             "Running" => DesktopServiceState::Started,
             // "Stopped" => DeskServerServiceState::Paused,
             _ => DesktopServiceState::Stopped,

@@ -1,3 +1,10 @@
+proteodesk-server (1.1.17) UNRELEASED; urgency=medium
+
+  * Packages, services, folders and the tools have the name of ProteoDesk.
+    An installed RustDesk server keeps its own files and services.
+
+ -- Tugay İLTUŞ <315505300+tugayiltus@users.noreply.github.com>  Sat, 26 Dec 2026 20:12:00 +0300
+
 rustdesk-server (1.1.17) UNRELEASED; urgency=medium
 
   * Fix more UDP reflection/amplification

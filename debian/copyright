@@ -1,7 +1,11 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: rustdesk-server
+Upstream-Name: ProteoDesk Server
+Source: https://github.com/tugayiltus/ProteoDesk-Server
+Comment: ProteoDesk Server is a changed version of rustdesk-server,
+ https://github.com/rustdesk/rustdesk-server
 Files: *
 Copyright: Copyright 2022 open-trade <info@rustdesk.com>
+ Copyright 2026 ProteoDesk contributors
 License: AGPL-3.0
  This program is free software: you can redistribute it and/or modify
  it under the terms of the GNU Affero General Public License as published by

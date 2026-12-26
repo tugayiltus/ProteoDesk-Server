@@ -1,27 +1,27 @@
-Source: rustdesk-server
+Source: proteodesk-server
 Section: net
 Priority: optional
-Maintainer: open-trade <info@rustdesk.com>
+Maintainer: Tugay İLTUŞ <315505300+tugayiltus@users.noreply.github.com>
 Build-Depends: debhelper (>= 10), pkg-config
 Standards-Version: 4.5.0
-Homepage: https://rustdesk.com/
+Homepage: https://github.com/tugayiltus/ProteoDesk-Server
 
-Package: rustdesk-server-hbbs
+Package: proteodesk-server-hbbs
 Architecture: {{ ARCH }}
 Depends: systemd ${misc:Depends}
-Description: RustDesk server
- Self-host your own RustDesk server, it is free and open source.
+Description: ProteoDesk Server
+ Self-host your own ProteoDesk Server, it is free and open source.
 
-Package: rustdesk-server-hbbr
+Package: proteodesk-server-hbbr
 Architecture: {{ ARCH }}
 Depends: systemd ${misc:Depends}
-Description: RustDesk server
- Self-host your own RustDesk server, it is free and open source.
- This package contains the RustDesk relay server.
+Description: ProteoDesk Server
+ Self-host your own ProteoDesk Server, it is free and open source.
+ This package contains the ProteoDesk relay server.
 
-Package: rustdesk-server-utils
+Package: proteodesk-server-utils
 Architecture: {{ ARCH }}
 Depends: ${misc:Depends}
-Description: RustDesk server
- Self-host your own RustDesk server, it is free and open source.
- This package contains the rustdesk-utils binary.
+Description: ProteoDesk Server
+ Self-host your own ProteoDesk Server, it is free and open source.
+ This package contains the proteodesk-utils program.

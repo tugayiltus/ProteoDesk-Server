@@ -11,8 +11,8 @@
 ####################################################################
 # File Info
 
-!define APP_NAME "RustDeskServer"
-!define PRODUCT_NAME "rustdesk_server"
+!define APP_NAME "ProteoDeskServer"
+!define PRODUCT_NAME "proteodesk_server"
 !define PRODUCT_DESCRIPTION "Installer for ${PRODUCT_NAME}"
 !define COPYRIGHT "Copyright © 2021"
 !define VERSION "1.1.17"
@@ -129,8 +129,8 @@ InstallDir "$PROGRAMFILES64\${APP_NAME}"
 
 Section "Install"
   SetShellVarContext all
-  nsExec::Exec 'sc stop hbbr'
-  nsExec::Exec 'sc stop hbbs'
+  nsExec::Exec 'sc stop proteodesk-hbbr'
+  nsExec::Exec 'sc stop proteodesk-hbbs'
   nsExec::Exec 'taskkill /F /IM ${PRODUCT_NAME}.exe'
   Sleep 500
 
@@ -152,16 +152,16 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext all
-  nsExec::Exec 'sc stop hbbr'
-  nsExec::Exec 'sc stop hbbs'
+  nsExec::Exec 'sc stop proteodesk-hbbr'
+  nsExec::Exec 'sc stop proteodesk-hbbs'
   nsExec::Exec 'taskkill /F /IM ${PRODUCT_NAME}.exe'
   Sleep 500
 
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
   Delete "$SMSTARTUP\${APP_NAME}.lnk"
   Delete "$DESKTOP\${APP_NAME}.lnk"
-  nsExec::Exec 'sc delete hbbr'
-  nsExec::Exec 'sc delete hbbs'
+  nsExec::Exec 'sc delete proteodesk-hbbr'
+  nsExec::Exec 'sc delete proteodesk-hbbs'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP_NAME}"'
   RMDir /r "$INSTDIR\bin"
   RMDir /r "$INSTDIR\logs"

@@ -316,4 +316,4 @@ A server for real use needs a host name with a trusted certificate. That setup h
 
 There is no ProteoDesk release, no signing key and no download of releases from the internet. Server updates from an image file without a network are not possible yet. Neither `hbbs` nor the management service asks anyone for a new version. The stock `hbbs` source asks `api.rustdesk.com`, and ProteoDesk leaves that out.
 
-TLS with a trusted certificate, a reverse proxy on Linux, public network ports, and health checks have no tested ProteoDesk procedure. For stock server options see [environment variables](../../environment-variables.md).
+TLS with a trusted certificate, a reverse proxy on Linux, public network ports, and health checks have no tested ProteoDesk procedure. For the options of `hbbs` and `hbbr` see [environment variables](../../environment-variables.md).

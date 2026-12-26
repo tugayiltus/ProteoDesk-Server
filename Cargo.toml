@@ -1,7 +1,10 @@
 [package]
 name = "hbbs"
 version = "1.1.17"
-authors = ["rustdesk <info@rustdesk.com>"]
+authors = ["ProteoDesk contributors", "RustDesk contributors"]
+description = "ID server and relay of ProteoDesk"
+repository = "https://github.com/tugayiltus/ProteoDesk-Server"
+license = "AGPL-3.0"
 edition = "2021"
 build = "build.rs"
 default-run = "hbbs"
@@ -11,7 +14,7 @@ name = "hbbr"
 path = "src/hbbr.rs"
 
 [[bin]]
-name = "rustdesk-utils"
+name = "proteodesk-utils"
 path = "src/utils.rs"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
