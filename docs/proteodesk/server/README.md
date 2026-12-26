@@ -4,7 +4,7 @@
 |---|---|
 | Audience | Server operators |
 | Status | Built from source. ProteoDesk has no server release yet |
-| Tested | Stock RustDesk server 1.1.16 containers with stock client 1.5.5, Linux arm64, on an isolated network. Management API and console: macOS arm64 and Linux with PostgreSQL 17 and Caddy 2. Relay regions and the update helper: containers on Linux |
+| Tested | Stock RustDesk server 1.1.16 containers with stock client 1.5.5, Linux arm64, on an isolated network. Management API and console: macOS arm64 and Linux with PostgreSQL 17 and Caddy 2. Relay regions, the update helper, backup and restore: containers on Linux |
 | Last verified | 2026-12-26 |
 
 This repository starts from the RustDesk server source. It holds the ID server `hbbs`, the relay server `hbbr`, the management API and the web console. All of them can be built from source. There is no ProteoDesk installer yet.
@@ -228,6 +228,39 @@ On the host, `proteodesk-helper status` and `proteodesk-helper history` show the
 - Data that is stored after the backup is lost when the database is restored.
 - The helper does not update itself and does not put back the files of `hbbs`.
 
+## Back up and restore
+
+`management/deploy/backup.sh` and `management/deploy/restore.sh` save and restore a whole server on a Linux host with Docker Compose. Keep both next to `recovery.sh` and run them as `root`. They need the folder of the helper: `compose.yaml`, `.env`, `images.env`, `keys` and `data`, with the services `database`, `management`, `hbbs` and `hbbr`. The key for secrets is `keys/secrets.key`, and the key pair of the server, `id_ed25519` and `id_ed25519.pub`, is in `data` or `keys`. A server in another form has to be brought into this form first.
+
+```sh
+backup.sh --installation /srv/proteodesk --to /backup/server --sealing-key-to /vault/proteodesk
+```
+
+- The backup is a folder `proteodesk-<time in UTC>` with the database, the files, the number of rows of every table and checksums. The key for secrets goes to the other folder as `proteodesk-<time in UTC>.key`. Bring it to another place than the backup.
+- The backup holds the private key of the server and the password of the database. Store it where nobody else can read it. Checksums find damage. They do not stop somebody who can change the backup.
+- The services `management` and `hbbs` stop while the data is copied, then start again. The script then loads the copy into a second database and counts its rows. So the host needs free space for a second copy.
+- Container images are not in the backup, only their names. The script lists other files of the folder that it did not save.
+- Do not run a backup or a restore during an update.
+
+```sh
+restore.sh --backup /backup/server/proteodesk-<time> --installation /srv/proteodesk --sealing-key /vault/proteodesk/proteodesk-<time>.key
+```
+
+The script checks the backup and the key before it writes anything. It refuses a folder or a Compose project that is in use. With `--replace` it replaces them, keeps the files as `<folder>.replaced-<time>` and the database as `proteodesk_replaced`, and goes back when a step before the exchange of the databases fails. Delete both when you no longer need them, because they hold secrets too. Use the folder name of the original server, unless `compose.yaml` sets a project name.
+
+What was ended after the backup must not come back, so after a restore:
+
+- Everybody signs in again. Codes for invitations and for getting back in have to be made again.
+- In an empty environment all API tokens and recovery codes have ended. Create new ones. With `--replace`, those that the replaced database still has keep working.
+- With `--replace`, accounts and devices that are disabled or missing in the replaced database are disabled. Newer passwords, second factors and device keys stay. An account whose newer sign-in cannot be taken over needs a new password, and its API tokens end. The script prints the numbers. Removed device passwords in address books stay removed, and the stricter settings for second factors and saved passwords stay.
+- With `--replace`, an account that set up its authenticator app after the backup has no recovery codes. It can create new ones.
+- When no administrator could sign in after this, the script stops and goes back.
+- In an empty environment nobody can know what was disabled after the backup. Check accounts and devices at once.
+- Groups, rights, shared address books, providers, policies and the IDs of devices are always those of the backup. Check them when they changed.
+- `--keep-access` keeps the sessions, API tokens and codes of the backup, also those that were ended or used since. Use it only when nothing of this kind changed.
+
+To go back to the version from before an update, or after an interrupted migration, restore the backup from before it with `--replace`. An older version does not start with a newer database.
+
 ## Assign devices from a script
 
 The program `proteodesk` gives devices an owner, a device group or an entry in a shared address book. It is built together with the API and works from any computer that reaches the server.
@@ -281,4 +314,4 @@ A server for real use needs a host name with a trusted certificate. That setup h
 
 There is no ProteoDesk release, no signing key and no download of releases from the internet. Server updates from an image file without a network are not possible yet. The stock `hbbs` source asks `api.rustdesk.com` for a new version at start and once a day, and only logs the answer. In the isolated test, without internet access, `hbbs` worked normally.
 
-TLS with a trusted certificate, a reverse proxy on Linux, public network ports, health checks, and backup and restore by hand have no tested ProteoDesk procedure. For stock server options see [environment variables](../../environment-variables.md).
+TLS with a trusted certificate, a reverse proxy on Linux, public network ports, and health checks have no tested ProteoDesk procedure. For stock server options see [environment variables](../../environment-variables.md).
