@@ -43,13 +43,6 @@ jobs:
           key: laboratory-hbbs-${{ hashFiles('Cargo.*', 'build.rs', 'src/**', 'libs/**', 'management/tests/lab/build-hbbs.sh') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: management/tests/lab/build-hbbs.sh
-      # The cache only saves the build in later runs. It can lose an entry within minutes when the repository is over its limit.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: built-hbbs
-          path: management/tests/lab/target/hbbs
-          if-no-files-found: error
-          retention-days: 1
 
   client:
     runs-on: ubuntu-24.04-arm
@@ -66,12 +59,6 @@ jobs:
           key: laboratory-client-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: management/tests/lab/build-client.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: built-client
-          path: management/tests/lab/target/client
-          if-no-files-found: error
-          retention-days: 1
 
   laboratory:
     needs: [hbbs, client]
@@ -123,6 +110,23 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      # From the jobs above. Not as an artifact, which everybody could download. A repository over its limit loses entries of
+      # the cache at any time, so the build is repeated then.
+      - id: hbbs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/hbbs
+          key: laboratory-hbbs-${{ hashFiles('Cargo.*', 'build.rs', 'src/**', 'libs/**', 'management/tests/lab/build-hbbs.sh') }}
+      - if: steps.hbbs.outputs.cache-hit != 'true'
+        run: ./build-hbbs.sh
+      - id: client
+        if: matrix.built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/client
+          key: laboratory-client-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
+      - if: matrix.built && steps.client.outputs.cache-hit != 'true'
+        run: ./build-client.sh
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -130,16 +134,6 @@ jobs:
             ~/.cargo/registry
             management/api/target
           key: laboratory-service-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('management/api/Cargo.lock') }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: built-hbbs
-          path: management/tests/lab/target/hbbs
-      - run: chmod +x target/hbbs/* # An artifact does not keep the file modes.
-      - if: matrix.built
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: built-client
-          path: management/tests/lab/target/client
       - run: mkdir -p "$LAB_OUT"
       - run: ./lab.sh up
       - if: matrix.built
