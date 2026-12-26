@@ -16,10 +16,14 @@ LAB = HERE.parent / "lab"
 sys.path.insert(0, str(LAB))
 
 import admission  # noqa: E402
+import strategy  # noqa: E402
 from admission import CONTROLLER, SEED, TARGET, client_log, close, logins, path, reason, registrations, relayed, sh, sign_in, start, types, wait  # noqa: E402
 from enroll import ADMIN, Console, check, failures, rustdesk  # noqa: E402
 
+BUILT = os.environ["STANDALONE_CLIENT"] == "built"
 COMPOSE = ["docker", "compose", "-f", str(LAB / "compose.yaml"), "-f", str(LAB / "hbbs.yaml"), "-f", str(HERE / "compose.yaml")]
+if BUILT:
+    COMPOSE += ["-f", str(LAB / "built.yaml")]
 URL = os.environ["API_URL"]
 CONSOLE = "https://localhost:8443"
 OUTSIDE = "1.1.1.1"
@@ -35,7 +39,7 @@ ADDRESSES = {
 }
 # While a container is away, the resolver of Docker passes its name on like any other. That is not a question of ours.
 INSIDE = {f"name {name}." for name in (*ADDRESSES.values(), "api")}
-STOCK_CLIENTS = {"target", "controller"}
+CLIENTS = {"target", "controller"}
 VENDOR = "name api.rustdesk.com."  # The older hbbs still asks it for updates.
 
 
@@ -127,7 +131,7 @@ def server_key() -> str:
 
 
 def outbound(upgraded: int) -> None:
-    """Which container sent what out of the network. The clients are the stock ones, so theirs is only a note.
+    """Which container sent what out of the network. What a stock client sends is only a note.
 
     The first lines, "upgraded" many, are from the time of the older hbbs.
     """
@@ -153,8 +157,20 @@ def outbound(upgraded: int) -> None:
     control = found.get("controller", {})
     check("the recorder sees a name and an address outside", any(ASKED in what for what in control) and any(OUTSIDE in what for what in control), len(lines))
     check("the older hbbs asked the vendor for updates, so it was the older one", older > 0, older)
-    ours = {container: sorted(seen) for container, seen in found.items() if container not in STOCK_CLIENTS}
+    ours = {container: sorted(seen) for container, seen in found.items() if container not in CLIENTS}
     check("no server container asks for anything outside", not ours, ours)
+    if BUILT:
+        theirs = sorted(found.get("target", {}))
+        check("the built client asks for nothing outside", not theirs, theirs)
+
+
+def built_client(console: Console, group: str) -> None:
+    """The target is the built client, and it proves itself to the service, which it does only over a trusted certificate."""
+    program = sh(TARGET, "readlink /proc/$(pgrep -f '^rustdesk --server' | head -1)/exe")
+    check("the target runs the built client", program == "/usr/local/bin/rustdesk", program)
+    policy = console.call("POST", "/strategies", {"name": "Standalone", "options": {"enable-remote-printer": "N"}})["id"]
+    console.call("PUT", f"/device-groups/{group}/strategy", {"strategy_id": policy})
+    check("the built client takes its strategy from its own server", wait(lambda: strategy.option("enable-remote-printer") == "N", strategy.PATIENCE), "")
 
 
 def main() -> int:
@@ -173,10 +189,16 @@ def main() -> int:
     token = console.call("POST", "/tokens", {"name": "Setup", "scopes": ["enroll", "assign"], "days": 1})["token"]
     for client in (TARGET, CONTROLLER):
         rustdesk(client, "--option", "api-server", "http://api:21114")
+    if BUILT:
+        os.environ["LAB_PROXY"] = compose("ps", "-q", "caddy")
+        strategy.trust_certificate()
+        rustdesk(TARGET, "--option", "api-server", strategy.ADDRESS)
     target = rustdesk(TARGET, "--get-id")[1]
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "bob", "--device_group_name", "Machines"]):
         done, text = rustdesk(TARGET, *arguments)
         check(f"the target runs {arguments[0]}", done == 0, text.splitlines()[-1:])
+    if BUILT:
+        built_client(console, group)
     console_pages("before")
     work("before", console, target)
 

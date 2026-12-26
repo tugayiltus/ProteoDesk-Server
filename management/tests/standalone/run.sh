@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The whole journey of a self-hosted installation without internet: set up with an older version, upgrade, restart.
 # Every container is on one network. What a container sends out of it is recorded in target/outbound.log and refused.
+# The clients are stock ones. With STANDALONE_CLIENT=built, the target is the ProteoDesk client of ../lab/build-client.sh.
 # It changes the firewall of the computer as root and starts containers, so run it only on a test computer with Linux.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -11,12 +12,19 @@ BRIDGE=pd-standalone
 OUT="$HERE/target"
 work="$(mktemp -d)"
 user="$(id -u):$(id -g)"
+export STANDALONE_CLIENT="${STANDALONE_CLIENT:-stock}"
 export STANDALONE_WORK="$work" STANDALONE_USER="$user" STANDALONE_SERVICE="$OUT/old" STANDALONE_NEW="$OUT/new"
 export STANDALONE_SERVERS="$OUT/old-servers" STANDALONE_NEW_SERVERS="$LAB/target/hbbs"
 export STANDALONE_OUTBOUND="$OUT/outbound.log" PROTEODESK_SERVICE_SECRET="synthetic service secret, only for tests"
 export API_URL=http://172.31.77.12:21114
 mkdir -p "$OUT"
-compose() { docker compose -f "$LAB/compose.yaml" -f "$LAB/hbbs.yaml" -f "$HERE/compose.yaml" "$@"; }
+files=(-f "$LAB/compose.yaml" -f "$LAB/hbbs.yaml" -f "$HERE/compose.yaml")
+case "$STANDALONE_CLIENT" in
+  stock) ;;
+  built) files+=(-f "$LAB/built.yaml") ;;
+  *) echo "STANDALONE_CLIENT is stock or built" >&2; exit 64 ;;
+esac
+compose() { docker compose "${files[@]}" "$@"; }
 
 # The programs of the older version and of this one.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/management/api/target}"
@@ -43,6 +51,10 @@ git -C "$ROOT" worktree remove --force "$work/source"
 (cd "$ROOT/management/web" && npm ci && npm run build)
 (umask 077 && "$OUT/new" secrets-key >"$work/secrets-key")
 "$LAB/lab.sh" up # Only for the image of the clients.
+if [ "$STANDALONE_CLIENT" = built ]; then
+  [ -x "$LAB/target/client/rustdesk" ] || "$LAB/build-client.sh"
+  "$LAB/lab.sh" built
+fi
 "$LAB/lab.sh" down
 compose pull --quiet --ignore-buildable database management caddy hbbs hbbr
 
