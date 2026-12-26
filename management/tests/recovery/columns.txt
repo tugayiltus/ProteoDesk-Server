@@ -20,7 +20,7 @@ device_groups: =id =name =created_at =strategy_id =update_policy
 device_id_changes: =number =device_id =old_id =new_id =state =requested_by =requested_at =expires_at =finished_at
 device_policies: =device_id =revision =strategy_id =strategy_revision =options =offered_at =applied_revision =applied_at =rejected
 device_versions: =id =device_id =version =previous =at
-devices: =id =rustdesk_id =uuid +owner_id =hostname =os =os_user =version =cpu =memory =created_at =last_seen_at +device_group_id =enrolled_at +public_key +disabled_at =verified_at =strategy_id =last_proven_at =update_policy
+devices: =id =rustdesk_id =uuid +owner_id =hostname =os =os_user =version =cpu =memory =created_at =last_seen_at +device_group_id =enrolled_at +public_key +disabled_at =verified_at =strategy_id =last_proven_at =update_policy =started_update
 directories: +provider_id +url +search_account +base +people +login_attribute +id_attribute =answered_at
 disconnect_orders: =session_id =expires_at =confirmed_at
 file_events: =id =nonce =session_id =at =direction =path =is_file =file_count =files
@@ -42,7 +42,7 @@ sign_in_steps: +* =reference_hash =user_id =kind =tries =expires_at =code_hash =
 strategies: =id =name =revision =created_at
 strategy_revisions: =strategy_id =revision =options =copied_from =created_by =created_at
 update_offers: =device_id =version =staged
-update_releases: =version =channel =manifest =added_at
+update_releases: =version =channel =manifest =added_at =approved_at =paused_at =withdrawn
 update_results: =device_id =version =failed =reason =at
 update_settings: =only_row =policy =expected_version
 user_group_members: +user_group_id +user_id
