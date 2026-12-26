@@ -1,13 +1,15 @@
 # Laboratory
 
-Two stock RustDesk 1.5.5 arm64 Linux clients and stock server 1.1.16 on an internal Docker network. No published ports, no internet route. Images and the client package are pinned by checksum. It needs a computer with arm64 and Docker. The results and everything that it builds are in `target/`.
+Two stock RustDesk 1.5.5 arm64 Linux clients and the stock servers `hbbs` and `hbbr` 1.1.16 on an internal Docker network. No published ports, no internet route. Images and the client package are pinned by checksum. It needs a computer with arm64 and Docker. The results and everything that it builds are in `target/`.
 
     ./lab.sh up                # downloads the client the first time
     ./configure.sh
-    ./cases.sh direct relay restart wrong-password wrong-key offline no-internet
+    ./cases.sh direct relay pairs restart wrong-password wrong-key offline no-internet
     ./lab.sh down              # removes the containers and their volumes
 
 A session counts as working only when text typed in the window of the controller creates a file on the target.
+
+The stock `hbbr` runs on one processor. On more of them it loses a pair when both sides of a relayed session arrive at the same moment, and the session then starts about 19 seconds late (fixed in this repository with #721). The case `pairs` opens 500 such pairs and allows no loss. With the stock servers it also prints how many `hbbr` loses on all processors.
 
 `LAB_HBBS=1 LAB_RELAYS=1 ./cases.sh relay-regions` adds a second relay and checks that a session goes through the relay of its region (both relays are the hbbr of this repository), through the other one while that relay is stopped, and back again.
 
@@ -22,9 +24,11 @@ The checks below need the real management service. `management.sh` starts it wit
 | `./management.sh python3 saved_password.py` | Sessions with a device password from an address book |
 | `./management.sh python3 admission.py [case ...]` | Allowed and refused connections. Cases: baseline, owner, refused, role, device, together, outage, password, disabled, reconnect, unmanaged |
 
-`admission.py`, `saved_password.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it, and the hbbr for the region check.
+`admission.py`, `saved_password.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it, and the `hbbr` that runs beside it.
 
 ## Client built from source
+
+The program is `proteodesk`, with settings in `/root/.config/proteodesk` and logs in `/root/.local/share/logs/ProteoDesk`. The previous client is from before that name and still has the program, settings and logs of RustDesk. `lab-client` runs the client of a machine, whichever it is.
 
 The checks below need a client of ProteoDesk on the target. The controller stays a stock client. `./build-client.sh` builds the Rust part of the client from the public repository `tugayiltus/ProteoDesk` in a container. The commit is `CLIENT_COMMIT` in that script; change it there to test another one, or set `CLIENT_SOURCE=folder` to build a local source folder with its submodules. The first build takes long and needs more than 10 GB of free disk space.
 
@@ -54,7 +58,13 @@ The older client is `PREVIOUS_COMMIT` in `build-client.sh`, the older servers ar
 | Previous client, then the current one (`upgrade`) | this repository | `./build-client.sh client-previous`, `./lab.sh built client-previous`, then `./management.sh python3 admission.py owner upgrade owner managed` |
 | Client of ProteoDesk | previous | `./previous-server.sh python3 admission.py owner managed` |
 
+`upgrade` does what a user does: it starts the new client, which has settings of its own, stops it, runs `proteodesk --take-over-settings --replace`, and starts it again. The ID, the key, the strategy and the record in the service must be the same as before.
+
 `previous-server.sh` replaces the programs in `target/hbbs`. Run `build-hbbs.sh` again before the next check of the current servers.
+
+## A client without a server
+
+`STANDALONE_CLIENT=built ../standalone/run.sh` also runs a client of ProteoDesk that nobody gives a server, and records every name and address outside that it asks for. There must be none. A stock client beside it does ask a public server, which shows that the record works.
 
 ## Not tested here
 
