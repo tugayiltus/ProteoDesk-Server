@@ -44,11 +44,13 @@ connect() { # password
 note_input() { # moment
   { echo "$(date -u +%T) $1"; in_target sh -c 'xdotool getmouselocation; xdotool getwindowfocus getwindowname; xdotool search --onlyvisible --name . getwindowname %@ getwindowgeometry %@'; } >>"$OUT/typing.txt" 2>&1 || true
 }
+# The pointer moves before the click. When it already rests on the spot, the client can send the click without a position:
+# a mouse move of its own at the start of the session (0,0) counts as the move of the user, and the click lands there.
 type_marker() { # prints session | none
   local i
   note_input "before the text"
   for i in 1 2 3 4 5; do
-    in_controller sh -c 'w=$(xdotool search --onlyvisible --name "Remote Desktop" | head -1); [ -n "$w" ] && xdotool windowactivate $w mousemove 250 200 click 1 && sleep 0.5 && xdotool type --delay 80 "echo ok > /tmp/typed" && xdotool key Return' || true
+    in_controller sh -c 'w=$(xdotool search --onlyvisible --name "Remote Desktop" | head -1); [ -n "$w" ] && xdotool windowactivate $w mousemove 200 230 sleep 0.1 mousemove 250 200 click 1 && sleep 0.5 && xdotool type --delay 80 "echo ok > /tmp/typed" && xdotool key Return' || true
     sleep 1
     note_input "after attempt $i"
     if [ "$(in_target cat /tmp/typed || true)" = ok ]; then echo session; return; fi
