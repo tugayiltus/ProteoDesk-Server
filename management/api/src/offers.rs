@@ -26,6 +26,8 @@ const UNKNOWN_RELEASE: ApiError = ApiError::Unknown("This release does not exist
 /// One or two devices alone cannot stop the rollout for all others.
 const MIN_FAILURES: i64 = 3;
 const MAX_REASON: usize = 200;
+/// Enough for a bad connection. A device that takes the package more often without a result never ends.
+const MAX_DOWNLOADS: i32 = 10;
 const MINUTES_PER_HOUR: u16 = 60;
 
 /// What the device says about itself. The proof covers it.
@@ -200,11 +202,12 @@ pub async fn file(folder: Folder, State(pool): State<PgPool>, request: DeviceReq
     let Some(Extension(source)) = folder else {
         return Err(ApiError::NotFound);
     };
-    // Every proven device may read the signed list. A package needs an offer that still counts.
+    // Every proven device may read the signed list. A package needs an offer that still counts and did not fail.
     let allowed = matches!(part, Part::Metadata)
         || sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM update_offers o JOIN update_releases r USING (version) \
-             WHERE o.device_id = $1 AND r.version = $2 AND r.paused_at IS NULL AND NOT r.withdrawn)",
+             WHERE o.device_id = $1 AND r.version = $2 AND r.paused_at IS NULL AND NOT r.withdrawn \
+             AND NOT EXISTS (SELECT FROM update_results f WHERE f.device_id = o.device_id AND f.version = o.version AND f.failed))",
         )
         .bind(device)
         .bind(&version)
@@ -214,7 +217,31 @@ pub async fn file(folder: Folder, State(pool): State<PgPool>, request: DeviceReq
         return Err(ApiError::NotFound);
     }
     let file = source.file(&version, part, &name).await?.ok_or(ApiError::NotFound)?;
+    if matches!(part, Part::Targets) && count_download(&pool, device, &version, &name).await? > MAX_DOWNLOADS {
+        let policy = updates::policy_of(&pool, device).await?;
+        let reason = format!("No result after {MAX_DOWNLOADS} downloads");
+        keep(&pool, device, &policy, &version, true, &reason).await?;
+        return Err(ApiError::NotFound);
+    }
     Ok(([(CONTENT_TYPE, "application/octet-stream")], Body::from_stream(ReaderStream::new(file))).into_response())
+}
+
+/// How often the device took a package of this release since its last result. The manifest is no package, because a
+/// device that waits for the end of a session reads it again and again.
+async fn count_download(pool: &PgPool, device: Uuid, version: &str, name: &str) -> sqlx::Result<i32> {
+    // The name can have the hash and a dot in front.
+    let downloads: Option<i32> = sqlx::query_scalar(
+        "UPDATE update_offers o SET downloads = downloads + 1 FROM update_releases r \
+         WHERE r.version = o.version AND o.device_id = $1 AND o.version = $2 AND EXISTS (\
+             SELECT FROM jsonb_array_elements(r.manifest->'packages') package WHERE right($3, length(package->>'file')) = package->>'file') \
+         RETURNING o.downloads",
+    )
+    .bind(device)
+    .bind(version)
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(downloads.unwrap_or_default())
 }
 
 #[derive(Deserialize)]
@@ -268,6 +295,11 @@ async fn keep(pool: &PgPool, device: Uuid, policy: &Policy, version: &str, faile
     if changed.rows_affected() == 0 {
         return Ok(StatusCode::NO_CONTENT);
     }
+    sqlx::query("UPDATE update_offers SET downloads = 0 WHERE device_id = $1 AND version = $2")
+        .bind(device)
+        .bind(version)
+        .execute(&mut *transaction)
+        .await?;
     let target: String = sqlx::query_scalar("UPDATE devices SET started_update = NULLIF(started_update, $2) WHERE id = $1 RETURNING rustdesk_id")
         .bind(device)
         .bind(version)

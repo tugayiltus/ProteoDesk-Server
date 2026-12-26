@@ -75,7 +75,8 @@ paths:
       description: >-
         Sends one file of a release. The purpose in the proof is update-file. A target needs an offer to this
         device, and neither a pause nor a withdrawal since then. The metadata is always the newest one that the
-        service accepted, because it names every release.
+        service accepted, because it names every release. After ten downloads of a package without a result the
+        service records a failure and gives the device no more files of this release (ADR-0027).
       parameters:
         - { name: X-ProteoDesk-Device, in: header, required: true, schema: { type: string, maxLength: 64 } }
         - { name: X-ProteoDesk-Challenge, in: header, required: true, schema: { type: string } }
@@ -106,6 +107,7 @@ paths:
         Reports how an installation went. The purpose in the proof is update-result. Only a version that was
         offered to this device can be reported. A device is not offered a
         version again that failed there until an administrator decides. Too many failures pause a staged rollout.
+        A device that reported an installation and still asks with an older version counts as failed (ADR-0027).
       parameters:
         - { name: X-ProteoDesk-Device, in: header, required: true, schema: { type: string, maxLength: 64 } }
         - { name: X-ProteoDesk-Challenge, in: header, required: true, schema: { type: string } }
