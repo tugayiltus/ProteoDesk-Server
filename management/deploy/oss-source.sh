@@ -4,6 +4,8 @@
 
 DATABASE_FILE=db_v2.sqlite3
 SOURCE_FILES=("$SERVER_KEY" "$SERVER_KEY.pub" "$DATABASE_FILE" "$DATABASE_FILE-wal" "$DATABASE_FILE-journal")
+# SQLite makes the last one again when it is missing.
+DATA_FILES=("${SOURCE_FILES[@]}" "$DATABASE_FILE-shm")
 # The version that the tests move. Others have the same files, but nobody tried them.
 TESTED_VERSION=1.1.16
 PEER_COLUMNS='guid id uuid pk created_at user status note info'
@@ -13,6 +15,8 @@ KNOWN_OPTIONS=' always-use-relay bind config db-url downgrade-start-check downgr
 COMPARED_OPTIONS=(hbbs:port hbbs:relay-servers hbbs:relay-regions hbbs:key hbbs:always-use-relay hbbs:mask hbbr:port hbbr:key
     hbbr:limit-speed hbbr:single-bandwidth hbbr:total-bandwidth hbbr:downgrade-threshold hbbr:downgrade-start-check)
 SECRET_KEY_BYTES=64
+# The first one with the option -safe.
+SQLITE_VERSION=3.37
 COPY_ATTEMPTS=10
 
 declare -A options=()     # "hbbs:port" and so on, only what somebody set
@@ -22,6 +26,25 @@ server_public_key=''
 container_folder='' # the source as the server in the container sees it
 device_count=0
 problems=()
+
+# The user of a server can write in its folder, and these programs run as root. So a name in there can be a trap: a link to a
+# file that this user must not read or change. Nothing here follows a link in such a folder or writes through a name in it.
+is_there() { [ -e "$1" ] || [ -L "$1" ]; }
+refuse_links() { # folder, names...
+    local folder=$1 name
+    shift
+    for name in "$@"; do
+        ! is_there "$folder/$name" || { [ ! -L "$folder/$name" ] && [ -f "$folder/$name" ]; } ||
+            fail "$folder/$name is a link or not a regular file. Nothing goes through it"
+    done
+}
+# A folder for the work of root must not belong to the user of the server or be open to others.
+refuse_open_folder() { # folder, folder of the server
+    local user
+    user=$(stat -c %u "$1")
+    [ "$user" = 0 ] || [ "$user" != "$(stat -c %u "$2")" ] || fail "$1 belongs to the user of the server. It must belong to root"
+    [ -z "$(find "$1" -maxdepth 0 -perm /022)" ] || fail "other users can write in $1. Only its owner may"
+}
 
 present_files() { # folder
     local name
@@ -36,14 +59,15 @@ sums_of() { # folder
     (cd "$1" && sha256sum -- "${names[@]}")
 }
 
-# Copies the files of a server that may be running: again, until nothing changed meanwhile.
+# Only root can open the folder that gets the copy. Copies the files of a server that may be running: again, until nothing changed meanwhile.
 copy_source() { # from, to
     local before names
     for _ in $(seq "$COPY_ATTEMPTS"); do
+        refuse_links "$1" "${SOURCE_FILES[@]}"
         mapfile -t names < <(present_files "$1")
         (cd "$2" && rm -f -- "${SOURCE_FILES[@]}")
-        if before=$(sums_of "$1" 2>/dev/null) && (cd "$1" && cp -- "${names[@]}" "$2/" 2>/dev/null) &&
-            [ "$(sums_of "$2")" = "$before" ] && [ "$(sums_of "$1" 2>/dev/null)" = "$before" ]; then
+        if before=$(sums_of "$1" 2>/dev/null) && (cd "$1" && cp -R --no-dereference -- "${names[@]}" "$2/" 2>/dev/null) &&
+            refuse_links "$2" "${SOURCE_FILES[@]}" && [ "$(sums_of "$2")" = "$before" ] && [ "$(sums_of "$1" 2>/dev/null)" = "$before" ]; then
             return 0
         fi
         sleep 1
@@ -80,8 +104,14 @@ public_half() {
     [ "$(base64 -d <<<"$text" 2>/dev/null | wc -c)" = "$SECRET_KEY_BYTES" ] || return 1
     base64 -d <<<"$text" | tail -c 32 | base64 -w 0
 }
+# The database can come from anybody. So nothing in it may run a function that reaches out of it.
 query() { # folder with a copy, SQL
-    sqlite3 -init /dev/null -batch -noheader -bail "$1/$DATABASE_FILE" "$2"
+    sqlite3 -safe -init /dev/null -batch -noheader -bail "$1/$DATABASE_FILE" "PRAGMA trusted_schema=OFF; $2"
+}
+# What hbbs never makes: views, triggers and other tables, which could run something when they are read.
+foreign_parts() { # folder with a copy
+    query "$1" "SELECT count(*) FROM sqlite_schema WHERE type NOT IN ('table', 'index') OR (type = 'table' AND substr(name, 1, 7) <> 'sqlite_'
+        AND (name <> 'peer' OR upper(substr(sql, 1, 12)) <> 'CREATE TABLE'))"
 }
 count_of() { query "$1" "SELECT count(*) FROM peer WHERE $2"; }
 
@@ -96,7 +126,7 @@ device_rows() { # folder with a copy
 
 # Looks at a copy of the files. Sets server_public_key and device_count, and problems to what stands against a move.
 survey() { # folder with a copy
-    local half columns
+    local half columns foreign
     problems=()
     if [ ! -f "$1/$SERVER_KEY" ] || [ ! -f "$1/$SERVER_KEY.pub" ]; then
         problems+=("the key pair ($SERVER_KEY and $SERVER_KEY.pub) is not complete")
@@ -108,6 +138,10 @@ survey() { # folder with a copy
     fi
     if [ ! -f "$1/$DATABASE_FILE" ]; then
         problems+=("there is no database ($DATABASE_FILE)")
+    elif ! foreign=$(foreign_parts "$1" 2>/dev/null); then
+        problems+=("the database ($DATABASE_FILE) is damaged")
+    elif [ "$foreign" != 0 ]; then
+        problems+=("the database has views, triggers or tables that no RustDesk server makes")
     elif [ "$(query "$1" 'PRAGMA integrity_check' 2>&1)" != ok ]; then
         problems+=("the database ($DATABASE_FILE) is damaged")
     else
@@ -200,7 +234,7 @@ read_options() { # hbbs or hbbr, folder, file with the environment, arguments...
             /*) [ -z "$container_folder" ] || fail "--config of $program names a file outside of the folder of the server" ;;
             *) config=$folder/$config ;;
         esac
-        [ -f "$config" ] || fail "cannot read the file that --config of $program names"
+        [ -f "$config" ] && [ ! -L "$config" ] || fail "cannot read the file that --config of $program names"
         read_settings "$program" "$config"
     fi
     for name in "${!given[@]}"; do options[$name]=${given[$name]}; done
@@ -281,16 +315,17 @@ source_option() { # name, value
     esac
 }
 need_sqlite() {
+    local answer
     command -v sqlite3 >/dev/null || fail 'the program sqlite3 is missing. Install it with the package manager of this computer'
+    answer=$(sqlite3 -safe :memory: 'SELECT 1' 2>/dev/null) || answer=''
+    [ "$answer" = 1 ] || fail "this sqlite3 has no safe mode for foreign databases. Version $SQLITE_VERSION or later is needed"
 }
 open_source() {
     local program words container
     need_sqlite
     [ -d "$source" ] || fail "there is no folder $source"
     source=$(realpath "$source")
-    for program in "${SOURCE_FILES[@]}"; do
-        [ ! -L "$source/$program" ] || fail "$source/$program is a link. The file itself is needed"
-    done
+    refuse_links "$source" "${DATA_FILES[@]}" .env
     for program in hbbs hbbr; do
         container=${!program}
         if [ -n "$container" ]; then

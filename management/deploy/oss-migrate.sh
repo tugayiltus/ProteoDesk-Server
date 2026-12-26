@@ -60,7 +60,6 @@ esac
 need_root
 umask 077
 
-DATA_FILES=("${SOURCE_FILES[@]}" "$DATABASE_FILE-shm")
 OSS_FORMAT=1
 START_SECONDS=60
 LOCK_SECONDS=60
@@ -83,11 +82,13 @@ make_backup() {
     case $target/ in "$source"/*) fail 'the backup must not be in the folder of the old server' ;; esac
     name=rustdesk-$(date -u +%Y%m%dT%H%M%SZ)
     [ ! -e "$target/$name" ] || fail "$target/$name is already there"
-    # Always the same name: what an interrupted run left has the private key and must not stay.
-    partial=$target/.rustdesk-backup.partial
-    rm -rf "$partial"
-    mkdir -p "$partial/files"
+    mkdir -p "$target"
+    refuse_open_folder "$target" "$source"
+    # What an interrupted run left has the private key and must not stay.
+    rm -rf "$target"/.rustdesk-backup.*
+    partial=$(mktemp -d "$target/.rustdesk-backup.XXXXXX")
     work=$partial
+    mkdir "$partial/files"
     copy_source "$source" "$partial/files" || fail "$source has no files of a server, or they change all the time"
     refuse_running "$source"
     sums_of "$partial/files" >"$partial/files.sums"
@@ -101,7 +102,7 @@ make_backup() {
     effective_options >"$partial/options"
     (cd "$partial" && sha256sum files.sums manifest options >"$SUMS")
     [ "$(sums_of "$partial/files")" = "$(cat "$partial/files.sums")" ] || fail 'the backup changed while it was written'
-    mv "$partial" "$target/$name"
+    mv -T "$partial" "$target/$name"
     work=''
     echo "Backup of $device_count devices: $target/$name"
     echo 'It has the private key of the server. Keep it where only administrators can read it.'
@@ -127,6 +128,9 @@ open_installation() {
     data=$(realpath "$installation/data")
     case $data/ in "$source"/*) fail 'the old server and the installation must not share a folder' ;; esac
     case $source/ in "$data"/*) fail 'the old server and the installation must not share a folder' ;; esac
+    refuse_open_folder "$installation" "$data"
+    [ "$(stat -c %d "$installation")" = "$(stat -c %d "$data")" ] || fail "$data must be on the same file system as $installation"
+    refuse_links "$data" "${DATA_FILES[@]}" .env
     notes=$installation/oss-migration
     exec 9>"$installation/.oss-migration.lock"
     flock --wait "$LOCK_SECONDS" 9 || fail 'another move works on this installation'
@@ -226,7 +230,8 @@ rehearse() {
     docker start "$rehearsal" >/dev/null
     wait_for_server "$rehearsal"
     docker stop "$rehearsal" >/dev/null
-    device_rows "$work/data" | all_there "$work/rows"
+    copy_source "$work/data" "$work/look" || fail 'cannot read the copy after the rehearsal'
+    device_rows "$work/look" | all_there "$work/rows"
     echo "Rehearsal passed: $device_count devices and the key $server_public_key. Nothing was changed."
     echo "The import took $seconds seconds. The servers stand still for about this time plus their start."
 }
@@ -270,26 +275,41 @@ same_move() {
 move_files() { # from, to
     local name
     mkdir -p "$2"
+    refuse_links "$1" "${DATA_FILES[@]}"
     for name in "${DATA_FILES[@]}"; do
-        [ ! -e "$1/$name" ] || mv "$1/$name" "$2/$name"
+        ! is_there "$1/$name" || mv -T "$1/$name" "$2/$name"
     done
 }
-put_files() { # folder: replaces the files there with those of the backup
-    local name owner_of names
+# Replaces the files in a folder with those of the backup. The user of the server can write in this folder and could swap any
+# name in it, so the new files grow in a folder that only root can open, and root stays inside of it.
+put_files() ( # folder
     owner_of=$(stat -c %u:%g "$1")
     mapfile -t names < <(present_files "$backup/files")
-    (cd "$1" && rm -f -- "${DATA_FILES[@]}")
-    for name in "${names[@]}"; do
-        cp "$backup/files/$name" "$1/.$name.partial"
-        chown "$owner_of" "$1/.$name.partial"
-        sync "$1/.$name.partial"
-        mv "$1/.$name.partial" "$1/$name"
+    refuse_links "$1" "${DATA_FILES[@]}"
+    for left in "$1"/.oss-new.*; do
+        is_there "$left" || continue
+        [ ! -L "$left" ] && [ "$(stat -c %u:%a "$left")" = 0:700 ] || fail "$left is not from this program. Nothing goes through it"
+        rm -rf "$left"
     done
+    new=$(mktemp -d "$1/.oss-new.XXXXXX")
+    cd "$new"
+    [ "$(pwd -P)" = "$new" ] && [ "$(stat -c %u:%a .)" = 0:700 ] || fail "somebody changed $new meanwhile"
+    for name in "${names[@]}"; do
+        cp "$backup/files/$name" "$name"
+        chmod 600 "$name"
+        chown -h "$owner_of" "$name"
+        sync "$name"
+    done
+    (cd "$1" && rm -f -- "${DATA_FILES[@]}")
+    for name in "${names[@]}"; do mv -T "$name" "$1/$name"; done
+    cd "$1"
+    rmdir "$new"
+    refuse_links "$1" "${DATA_FILES[@]}"
     [ "$(sums_of "$1")" = "$(cat "$backup/files.sums")" ] || fail "the files in $1 are not those of the backup"
-}
+)
 has_files() { # folder
     local name
-    for name in "${DATA_FILES[@]}"; do [ ! -e "$1/$name" ] || return 0; done
+    for name in "${DATA_FILES[@]}"; do ! is_there "$1/$name" || return 0; done
     return 1
 }
 
@@ -305,6 +325,7 @@ migrate() {
             back-*) fail 'the way back has begun. Finish it with the command "back"' ;;
         esac
     fi
+    refuse_links "$source" "${DATA_FILES[@]}"
     refuse_running "$source"
     [ "$(sums_of "$source")" = "$(cat "$backup/files.sums")" ] || fail 'the old server ran or changed after the backup. Make a new backup'
     make_containers
@@ -342,10 +363,10 @@ migrate() {
     if [ "$(noted step)" = start ]; then
         compose up --detach hbbs hbbr >&2
         wait_for_server "$(container_of hbbs)"
-        [ "$(tr -d '[:space:]' <"$data/$SERVER_KEY.pub")" = "$server_public_key" ] || fail 'the key pair of the new server is not the old one'
+        copy_source "$data" "$work/look" || fail 'the database of the new server changes all the time. Run this again later'
+        [ "$(tr -d '[:space:]' <"$work/look/$SERVER_KEY.pub")" = "$server_public_key" ] || fail 'the key pair of the new server is not the old one'
         # Clients may already be back. They can change everything but the guid.
-        sqlite3 -init /dev/null -batch -noheader -bail -readonly -cmd '.timeout 10000' "$data/$DATABASE_FILE" 'SELECT hex(guid) FROM peer' |
-            all_there <(cut -d'|' -f1 "$work/rows")
+        query "$work/look" 'SELECT hex(guid) FROM peer' | all_there <(cut -d'|' -f1 "$work/rows")
         [ -n "$(compose ps --quiet --status running hbbr)" ] || fail 'hbbr of the installation does not run'
         note_step 'done'
     fi
@@ -381,6 +402,7 @@ take_back() {
     for container in "${start[@]}"; do
         inspect "$container" '{{.Id}}' >/dev/null || fail "there is no container $container"
     done
+    [ ! -e "$source" ] || refuse_links "$source" "${DATA_FILES[@]}"
     if [ "$(noted step)" != back-start ]; then
         if ! source_works; then
             [ -n "$replace" ] || fail "the files in $source are not usable. --replace writes those of the backup there and keeps the present ones"
@@ -406,7 +428,7 @@ take_back() {
     for container in "${start[@]}"; do
         docker start "$container" >/dev/null || fail "the container $container does not start"
     done
-    mv "$notes" "$notes.back.$(date -u +%Y%m%dT%H%M%SZ)"
+    mv -T "$notes" "$notes.back.$(date -u +%Y%m%dT%H%M%SZ)"
     echo "Back: hbbs and hbbr of the installation stand still, and the old server in $source has its data."
     [ ${#start[@]} -gt 0 ] || echo 'Start the old server now.'
     echo 'Devices that came after the move register again by themselves. The management service keeps the imported devices, unverified.'
