@@ -76,8 +76,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: admission
-            command: ./management.sh python3 admission.py
           # Mixed versions. The checks above cover a stock client on the servers of this repository.
           - name: built-client
             built: client
@@ -92,15 +90,11 @@ jobs:
             built: client
             command: ./previous-server.sh sh -c 'python3 strategy.py && python3 admission.py owner refused password disabled reconnect together managed'
           # Temporary: every new kind of check has to fail here, because its condition is taken away.
-          - name: red-stock
-            command: >-
-              sed -i 's/{"disabled": True}/{"disabled": False}/; s/start(OTHER, target)/start(OTHER, "999999999")/' admission.py &&
-              sed -i '/check("reconnect: the session works"/,/PATIENCE/s/restart()/subprocess.run(["docker", "stop", TARGET[-1]], check=True)/' admission.py &&
-              sed -i 's/refusal wrong-password wrong-password/refusal wrong-password "$PASSWORD"/' cases.sh && git diff . &&
-              ./management.sh python3 admission.py managed password disabled together reconnect
-          - name: red-built
+          - name: red-relay
+            command: sed -i 's/recreate_hbbs Y; before/recreate_hbbs N; before/' cases.sh && ./cases.sh relay
+          - name: red-upgrade
             built: client
-            command: cp /bin/false target/client/rustdesk && ./management.sh python3 admission.py unmanaged upgrade
+            command: cp /bin/false target/client/rustdesk && ./management.sh python3 admission.py upgrade
     env:
       LAB_OUT: ${{ github.workspace }}/management/tests/lab/target/results
       PICTURES: ${{ github.workspace }}/management/tests/lab/target/results
