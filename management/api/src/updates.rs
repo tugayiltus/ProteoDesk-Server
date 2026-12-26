@@ -1,4 +1,4 @@
-//! Update policies and installed versions (ADR-0013). No device is offered an update yet.
+//! Update policies and installed versions (ADR-0013).
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -44,7 +44,7 @@ impl Channel {
 /// How devices get updates.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
-enum Rule {
+pub enum Rule {
     Automatic,
     /// Each version waits until an administrator approves it.
     Approval,
@@ -74,8 +74,8 @@ enum Rule {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    channel: Channel,
-    rule: Rule,
+    pub channel: Channel,
+    pub rule: Rule,
 }
 
 /// The same form as `version_key` in the database.
@@ -260,12 +260,10 @@ pub async fn of_device(_: Admin, State(pool): State<PgPool>, Path(id): Path<Uuid
     Ok(Json(json!({ "policy": own, "effective": policy, "source": source })))
 }
 
-/// The answer for a proven device.
-pub async fn answer(pool: &PgPool, device: Uuid) -> Result<Json<Value>, ApiError> {
+/// The policy that counts for a device.
+pub async fn policy_of(pool: &PgPool, device: Uuid) -> Result<Policy, ApiError> {
     let (_, Stored(policy), _) = effective(pool, device).await?;
-    let updates = if matches!(policy.rule, Rule::Disabled) { "disabled" } else { "none" };
-    let rule = serde_json::to_value(policy.rule).map_err(anyhow::Error::from)?;
-    Ok(Json(json!({ "updates": updates, "mode": rule["mode"] })))
+    Ok(policy)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -280,7 +278,7 @@ pub async fn expected(_: Admin, State(pool): State<PgPool>) -> Result<Json<Expec
     Ok(Json(Expected { version }))
 }
 
-/// Names the version that devices without a pinned one should have. A release source will know it later.
+/// Names the version that devices without a pinned one should have.
 pub async fn expect(admin: Admin, State(pool): State<PgPool>, Input(input): Input<Expected>) -> Result<StatusCode, ApiError> {
     if input.version.as_deref().is_some_and(|version| !is_version(version)) {
         return Err(WRONG_VERSION);

@@ -20,6 +20,7 @@ mod http;
 mod logs;
 mod mail;
 mod notes;
+mod offers;
 mod openid;
 mod providers;
 pub mod releases;
@@ -116,6 +117,9 @@ pub fn router(pool: PgPool) -> Router {
         .route("/devices/{id}/update-policy", get(updates::of_device).put(updates::set_for_device))
         .route("/updates/expected", get(updates::expected).put(updates::expect))
         .route("/updates/releases", get(releases::list).post(releases::import))
+        .route("/updates/releases/{version}", patch(offers::change))
+        .route("/updates/results", get(offers::results))
+        .route("/devices/{id}/update", post(offers::start))
         .route("/updates/devices", get(updates::installed))
         .route("/updates/versions", get(updates::versions))
         .route("/updates/history", get(events::list::<updates::VersionRow>))
@@ -160,7 +164,9 @@ pub fn router(pool: PgPool) -> Router {
         .route("/devices/deploy", post(enrollment::deploy))
         .route("/devices/cli", post(enrollment::assign))
         .route("/devices/challenge", post(device_proof::challenge))
-        .route("/devices/update-check", post(device_proof::update_check))
+        .route("/devices/update-check", post(offers::check))
+        .route("/devices/update-file", post(offers::file))
+        .route("/devices/update-result", post(offers::result))
         .route("/devices/pending", post(strategies::pending))
         .route("/devices/result", post(strategies::result))
         .route("/ab/settings", post(address_books::settings))

@@ -41,11 +41,14 @@ const INCOMING: &str = "incoming";
 const TRUSTED: &str = "trusted";
 /// What the library works on. It deletes files before it writes them again, so an interrupted check must not count.
 const DRAFT: &str = ".draft";
+/// The signed metadata of a release, inside its folder.
+const METADATA: &str = "metadata";
 const FINISHED: &str = ".finished";
 const RELEASES: &str = "releases";
 /// The copy that is being checked, inside the folder of the releases.
 const UNCHECKED: &str = ".unchecked";
 
+const NOT_READ: &str = "cannot read a file of a release";
 const NO_FOLDER: ApiError = ApiError::Unavailable("No update folder is configured");
 const EXPIRED: &str = "The metadata of the bundle has expired";
 const OLDER: &str = "The metadata of the bundle is older than the last accepted one";
@@ -130,6 +133,14 @@ impl Manifest {
                 .all(|package| is_file_name(&package.file) && !package.architecture.is_empty() && package.file.ends_with(&format!(".{}", package.kind)))
             && self.images.iter().all(|image| !image.name.is_empty() && is_digest(&image.digest))
     }
+}
+
+/// Which files of a release a device asks for.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    Metadata,
+    Targets,
 }
 
 /// Why a bundle is not taken.
@@ -252,8 +263,30 @@ impl Source {
         opened
     }
 
+    /// A file of a release that was checked. None when there is no such file.
+    pub async fn file(&self, version: &str, part: Part, name: &str) -> anyhow::Result<Option<fs::File>> {
+        let folder = self.folder.join(RELEASES).join(version);
+        let path = match part {
+            Part::Metadata => folder.join(METADATA).join(name),
+            // The metadata can ask for `<hash>.<name>`.
+            Part::Targets => folder.join(match name.split_once('.') {
+                Some((hash, plain)) if hash.len() == SHA256_DIGITS => plain,
+                _ => name,
+            }),
+        };
+        if !is_file_name(name) || !path.file_name().and_then(|name| name.to_str()).is_some_and(is_file_name) {
+            return Ok(None);
+        }
+        match fs::File::open(path).await {
+            Ok(file) if file.metadata().await.context(NOT_READ)?.is_file() => Ok(Some(file)),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).context(NOT_READ),
+        }
+    }
+
     /// Checks the release in the bundle and copies its files to `folder`. What is checked is the copy.
-    async fn take(&self, version: &str, folder: &Path) -> Result<Manifest, Problem> {
+    async fn take(&self, version: &str, folder: &Path) -> Result<(Manifest, Vec<String>), Problem> {
         let bundle = self.open().await?;
         let name = TargetName::new(format!("release-{version}.json"))?;
         let signed = bundle.targets().signed.targets.get(&name).ok_or(Problem::Refused(NOT_SIGNED))?;
@@ -272,7 +305,11 @@ impl Source {
         for package in &manifest.packages {
             bundle.save_target(&TargetName::new(&package.file)?, folder, Prefix::None).await?;
         }
-        Ok(manifest)
+        // Devices check the release again with these.
+        bundle.save_target(&name, folder, Prefix::None).await?;
+        bundle.cache_metadata(folder.join(METADATA), true).await?;
+        let signed = bundle.targets().signed.targets.keys().map(|name| name.raw().to_owned()).collect();
+        Ok((manifest, signed))
     }
 }
 
@@ -305,7 +342,7 @@ pub async fn import(admin: Admin, State(pool): State<PgPool>, source: Folder, In
     // A request that was interrupted can have left it.
     remove(&copy).await?;
     match source.take(&version, &copy).await {
-        Ok(manifest) => keep(&admin, &pool, &manifest, &copy, &releases.join(&version)).await,
+        Ok((manifest, signed)) => keep(&admin, &pool, &manifest, &signed, &copy, &releases.join(&version)).await,
         Err(Problem::Internal(error)) => Err(error.into()),
         Err(Problem::Refused(reason)) => {
             let event = Event {
@@ -343,12 +380,17 @@ async fn remove(folder: &Path) -> anyhow::Result<()> {
 }
 
 /// Puts the checked copy in its place.
-async fn keep(admin: &Admin, pool: &PgPool, manifest: &Manifest, copy: &Path, place: &Path) -> Result<StatusCode, ApiError> {
+async fn keep(admin: &Admin, pool: &PgPool, manifest: &Manifest, signed: &[String], copy: &Path, place: &Path) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     sqlx::query("INSERT INTO update_releases (version, channel, manifest) VALUES ($1, $2, $3)")
         .bind(&manifest.version)
         .bind(manifest.channel.name())
         .bind(Stored(manifest))
+        .execute(&mut *transaction)
+        .await?;
+    // The publisher withdraws a release by no longer signing it.
+    sqlx::query("UPDATE update_releases SET withdrawn = 'release-' || version || '.json' <> ALL($1)")
+        .bind(signed)
         .execute(&mut *transaction)
         .await?;
     let event = Event {
@@ -373,13 +415,20 @@ struct Release {
     manifest: Value,
     #[serde(with = "time::serde::rfc3339")]
     added_at: OffsetDateTime,
+    approved: bool,
+    paused: bool,
+    withdrawn: bool,
+    installed: i64,
+    failed: i64,
 }
 
 /// The releases that were checked, the newest first.
 pub async fn list(_: Admin, State(pool): State<PgPool>, page: Page) -> Result<Json<Value>, ApiError> {
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM update_releases").fetch_one(&pool).await?;
     let items: Vec<Release> =
-        sqlx::query_as("SELECT version, channel, manifest, added_at FROM update_releases ORDER BY version_key(version) DESC, version LIMIT $1 OFFSET $2")
+        sqlx::query_as("SELECT version, channel, manifest, added_at, approved_at IS NOT NULL AS approved, paused_at IS NOT NULL AS paused, withdrawn, \
+         (SELECT count(*) FROM update_results o WHERE o.version = r.version AND NOT o.failed) AS installed, \
+         (SELECT count(*) FROM update_results o WHERE o.version = r.version AND o.failed) AS failed FROM update_releases r ORDER BY version_key(version) DESC, version LIMIT $1 OFFSET $2")
             .bind(page.limit)
             .bind(page.offset)
             .fetch_all(&pool)

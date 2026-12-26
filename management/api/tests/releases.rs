@@ -1,6 +1,8 @@
 //! Which releases the service takes (ADR-0011, ADR-0023). Every key is made during the test.
 
 mod common;
+#[path = "common/device.rs"]
+mod device;
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -10,6 +12,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use axum::http::{Method, StatusCode};
 use common::{Console, PASSWORD, add_user, admin};
+use device::{Lab, key};
 use jiff::{SignedDuration, Timestamp};
 use proteodesk_management::{keep_releases, releases::Source};
 use serde_json::{Value, json};
@@ -23,7 +26,8 @@ use tough::schema::{KeyHolder, RoleKeys, RoleType, Root};
 const RELEASES: &str = "/updates/releases";
 const VERSION: &str = "1.5.5";
 const PACKAGE: &str = "ProteoDesk-1.5.5.msi";
-const CONTENT: &[u8] = b"synthetic package";
+// JSON, because the helper for devices reads answers as JSON.
+const CONTENT: &[u8] = b"\"synthetic package\"";
 const DAY: SignedDuration = SignedDuration::from_hours(24);
 const NOT_TRUSTED: &str = "The bundle is not complete, was changed or is not signed with a trusted key";
 
@@ -157,6 +161,10 @@ impl Publisher {
         let signed = editor.sign(&[self.key(bundle.key)]).await.unwrap();
         let (metadata, targets) = (incoming.join("metadata"), incoming.join("targets"));
         signed.write(&metadata).await.unwrap();
+        // A bundle has every root, so that a device with an old one can follow the changes.
+        for version in 1..bundle.root {
+            std::fs::copy(self.root(version), metadata.join(format!("{version}.root.json"))).unwrap();
+        }
         std::fs::create_dir_all(&targets).unwrap();
         signed.copy_targets(&files, &targets, PathExists::Fail).await.unwrap();
     }
@@ -244,7 +252,9 @@ async fn a_signed_release_is_kept_once(pool: PgPool) {
 async fn a_changed_bundle_is_refused(pool: PgPool) {
     let desk = Desk::new(&pool).await;
     let cases: [(&str, &str, &str, Change); 6] = [
-        ("other content", "targets", PACKAGE, |file| std::fs::write(file, b"synthetic pAckage").unwrap()),
+        ("other content", "targets", PACKAGE, |file| {
+            std::fs::write(file, b"\"synthetic pAckage\"").unwrap()
+        }),
         ("shorter file", "targets", PACKAGE, |file| std::fs::write(file, &CONTENT[..5]).unwrap()),
         ("longer file", "targets", PACKAGE, |file| {
             std::fs::write(file, [CONTENT, b"!"].concat()).unwrap()
@@ -429,6 +439,86 @@ async fn only_administrators_take_releases_and_only_with_a_folder(pool: PgPool) 
     );
     assert_eq!(without.get(RELEASES).await.body["total"], 0);
     assert_eq!(desk.import().await.0, StatusCode::CREATED);
+}
+
+#[sqlx::test]
+async fn a_proven_device_gets_the_files_of_a_release(pool: PgPool) {
+    let publisher = Publisher::new().await;
+    let folder = TempDir::new().unwrap();
+    let source = Source::new(std::fs::read(publisher.root(1)).unwrap(), folder.path().to_owned()).unwrap();
+    let mut lab = Lab::enrolled(&pool).await;
+    let ask = async |lab: &Lab, seed: u8, part: &str, name: &str| {
+        let body = json!({ "version": VERSION, "part": part, "name": name }).to_string();
+        lab.send("update-file", &key(seed), &body).await
+    };
+    assert_eq!(ask(&lab, 1, "targets", PACKAGE).await.0, StatusCode::NOT_FOUND);
+    lab.app = keep_releases(lab.app, source);
+    lab.root.app = lab.app.clone();
+    publisher
+        .publish(
+            folder.path(),
+            Bundle {
+                key: "next",
+                root: 2,
+                ..Bundle::new(1)
+            },
+        )
+        .await;
+    assert_eq!(ask(&lab, 1, "metadata", "timestamp.json").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(lab.root.post(RELEASES, json!({ "version": VERSION })).await.status, StatusCode::CREATED);
+
+    assert_eq!(lab.events("update_release.added").await, [json!({ "channel": "stable", "packages": 1 })]);
+    assert_eq!(lab.device().await["verified"], true);
+
+    let content: Value = serde_json::from_slice(CONTENT).unwrap();
+    assert_eq!(ask(&lab, 1, "targets", PACKAGE).await, (StatusCode::OK, content.clone()));
+    let hashed = format!("{}.{PACKAGE}", "a1".repeat(32));
+    assert_eq!(ask(&lab, 1, "targets", &hashed).await, (StatusCode::OK, content));
+    let (_, kept) = ask(&lab, 1, "targets", &format!("release-{VERSION}.json")).await;
+    assert_eq!(kept, manifest());
+    for (name, role) in [
+        ("1.root.json", "root"),
+        ("2.root.json", "root"),
+        ("timestamp.json", "timestamp"),
+        ("1.snapshot.json", "snapshot"),
+        ("1.targets.json", "targets"),
+    ] {
+        let (status, body) = ask(&lab, 1, "metadata", name).await;
+        assert_eq!((status, &body["signed"]["_type"]), (StatusCode::OK, &json!(role)), "{name}");
+    }
+
+    std::fs::write(folder.path().join("releases/secret.json"), "{}").unwrap();
+    let hidden = format!("{}.../secret.json", "a1".repeat(32));
+    for (part, name) in [
+        ("targets", "../secret.json"),
+        ("targets", hidden.as_str()),
+        ("targets", "metadata"),
+        ("targets", ""),
+        ("metadata", "../../secret.json"),
+        ("metadata", PACKAGE),
+    ] {
+        assert_eq!(ask(&lab, 1, part, name).await.0, StatusCode::NOT_FOUND, "{part} {name}");
+    }
+    assert_eq!(ask(&lab, 2, "targets", PACKAGE).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn a_release_that_is_no_longer_signed_is_withdrawn(pool: PgPool) {
+    let desk = Desk::new(&pool).await;
+    for version in ["1.5.3", "1.5.4"] {
+        sqlx::query("INSERT INTO update_releases (version, channel, manifest) VALUES ($1, 'stable', '{}')")
+            .bind(version)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    std::fs::create_dir_all(desk.publisher.path("files")).unwrap();
+    std::fs::write(desk.publisher.path("files").join("release-1.5.4.json"), "{}").unwrap();
+    desk.publish(Bundle::new(1)).await;
+    assert_eq!(desk.import().await.0, StatusCode::CREATED);
+    let listed = desk.root.get(RELEASES).await.body;
+    let withdrawn: Vec<_> = listed["items"].as_array().unwrap().iter().map(|item| item["withdrawn"].clone()).collect();
+    assert_eq!(withdrawn, [false, false, true]);
 }
 
 #[test]

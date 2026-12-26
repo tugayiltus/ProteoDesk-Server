@@ -37,16 +37,24 @@ paths:
       description: >-
         Asks whether there is an update for this device. The purpose in the proof is update-check. Every
         refused proof gets the same 401, and the audit log keeps the reason for a known device. After ten
-        refusals within 15 minutes from one address for one ID the answer is 429. The body is covered by
-        the proof but not read. The answer follows the update policy of the device, its device group or the
-        installation. There is no release source yet, so no device is offered an update.
+        refusals within 15 minutes from one address for one ID the answer is 429. The body names what is
+        installed. Without it no update is offered. The answer follows the update policy of the device, its
+        device group or the installation (ADR-0024). The device has to verify the release itself.
       parameters:
         - { name: X-ProteoDesk-Device, in: header, required: true, schema: { type: string }, description: RustDesk ID. }
         - { name: X-ProteoDesk-Challenge, in: header, required: true, schema: { type: string } }
         - { name: X-ProteoDesk-Signature, in: header, required: true, schema: { type: string }, description: Base64 of the signature of 64 bytes. }
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object } } }
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: { type: string, example: 1.5.4 }
+                platform: { enum: [windows, macos, linux, android] }
+                architecture: { type: string, example: x86_64 }
+                kind: { type: string, description: The type of the installed package., example: msi }
       responses:
         "200":
           description: The proof is valid.
@@ -56,9 +64,67 @@ paths:
                 type: object
                 required: [updates, mode]
                 properties:
-                  updates: { enum: [disabled, none] }
+                  updates: { enum: [disabled, none, available] }
                   mode: { enum: [automatic, approval, manual, security_only, scheduled, staged, pinned, disabled] }
+                  version: { type: string, description: Only when an update is available. }
+                  file: { type: string, description: The package in the signed metadata. Only when an update is available. }
         "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/devices/update-file:
+    post:
+      description: >-
+        Sends one file of a release. The purpose in the proof is update-file. The metadata is always the newest
+        one that the service accepted, because it names every release.
+      parameters:
+        - { name: X-ProteoDesk-Device, in: header, required: true, schema: { type: string, maxLength: 64 } }
+        - { name: X-ProteoDesk-Challenge, in: header, required: true, schema: { type: string } }
+        - { name: X-ProteoDesk-Signature, in: header, required: true, schema: { type: string, contentEncoding: base64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version, part, name]
+              properties:
+                version: { type: string }
+                part: { enum: [metadata, targets] }
+                name: { type: string, description: The file name. A target can have its hash and a dot in front. }
+      responses:
+        "200":
+          description: The file.
+          content: { application/octet-stream: {} }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/devices/update-result:
+    post:
+      description: >-
+        Reports how an installation went. The purpose in the proof is update-result. A device is not offered a
+        version again that failed there until an administrator decides. Too many failures pause a staged rollout.
+      parameters:
+        - { name: X-ProteoDesk-Device, in: header, required: true, schema: { type: string, maxLength: 64 } }
+        - { name: X-ProteoDesk-Challenge, in: header, required: true, schema: { type: string } }
+        - { name: X-ProteoDesk-Signature, in: header, required: true, schema: { type: string, contentEncoding: base64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version, result]
+              properties:
+                version: { type: string }
+                result: { enum: [installed, failed] }
+                reason: { type: string, description: The service keeps the first 200 characters. }
+      responses:
+        "204": { description: The result is kept. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
   /api/devices/pending:
     post:
