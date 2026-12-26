@@ -51,7 +51,7 @@ MUTANTS = {
     "regions: unreachable relay given": (REGIONS, "if !found.is_empty() {", "if !own.is_empty() {"),
     "regions: widest network wins": (REGIONS, ".max_by_key(", ".min_by_key("),
     "regions: mapped address not known": (REGIONS, "let ip = ip.to_canonical();", ""),
-    "regions: network listed twice": (REGIONS, "if !seen.insert((network.network(), network.prefix())) {", "if false {"),
+    "regions: network listed twice": (REGIONS, "if !seen.insert((network.network(), network.prefix())) {", "if !seen.insert((network.network(), network.prefix())) && false {"),
     "regions: unknown relay accepted": (REGIONS, "if let Some(relay) = relays.iter().find(|it| !relay_servers.contains(it)) {", "if let Some(relay) = relays.iter().find(|_| false) {"),
     "regions: empty region accepted": (REGIONS, "if own.is_empty() || relays.is_empty() {", "if false {"),
     "regions: wrong file does not stop the start": (SERVICE, "RelayRegions::load(&regions_file, &relays)?", "RelayRegions::load(&regions_file, &relays).unwrap_or_default()"),
