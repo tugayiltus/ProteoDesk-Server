@@ -48,7 +48,7 @@ def without(suite: str, name: str, source: str) -> str | None:
 def test_command(suite: str, names: list[str]) -> list[str]:
     """The tests that must catch these guards."""
     if suite == "hbbs":
-        return ["cargo", "test", "--locked", "-p", "hbbs", "--test", "admission"]
+        return ["cargo", "test", "--locked", "-p", "hbbs", "--lib", "--test", "admission", "--test", "relay_regions"]
     files = sorted({service.test_file(name) for name in names})
     return ["cargo", "test", "--locked", *(part for file in files for part in ("--test", file))]
 

@@ -1,6 +1,6 @@
-"""The guards of hbbs. tests/admission.rs must catch all of them."""
+"""The guards of hbbs. The unit tests, tests/admission.rs and tests/relay_regions.rs must catch all of them."""
 
-ADMISSION, SERVICE = "admission.rs", "rendezvous_server.rs"
+ADMISSION, REGIONS, SERVICE = "admission.rs", "relay_regions.rs", "rendezvous_server.rs"
 
 # name: (file, text in the source, replacement)
 MUTANTS = {
@@ -46,4 +46,14 @@ MUTANTS = {
     "service: waits longer": (ADMISSION, "Duration::from_millis(2_500)", "Duration::from_millis(6_000)"),
     "service: no answer allows": (ADMISSION, "Err(NOT_DECIDED.to_owned())", "Ok(Grant::default())"),
     "service: connection type lost": (ADMISSION, 'Ok(ConnType::FILE_TRANSFER) => "file_transfer"', 'Ok(ConnType::FILE_TRANSFER) => "desktop"'),
+    "regions: caller first": (REGIONS, "for ip in [target, caller] {", "for ip in [caller, target] {"),
+    "regions: caller not used": (REGIONS, "for ip in [target, caller] {", "for ip in [target] {"),
+    "regions: unreachable relay given": (REGIONS, "if !found.is_empty() {", "if !own.is_empty() {"),
+    "regions: widest network wins": (REGIONS, ".max_by_key(", ".min_by_key("),
+    "regions: mapped address not known": (REGIONS, "let ip = ip.to_canonical();", ""),
+    "regions: network listed twice": (REGIONS, "if !seen.insert((network.network(), network.prefix())) {", "if !seen.insert((network.network(), network.prefix())) && false {"),
+    "regions: unknown relay accepted": (REGIONS, "if let Some(relay) = relays.iter().find(|it| !relay_servers.contains(it)) {", "if let Some(relay) = relays.iter().find(|_| false) {"),
+    "regions: empty region accepted": (REGIONS, "if own.is_empty() || relays.is_empty() {", "if false {"),
+    "regions: wrong file does not stop the start": (SERVICE, "RelayRegions::load(&regions_file, &relays)?", "RelayRegions::load(&regions_file, &relays).unwrap_or_default()"),
+    "regions: reload has no effect": (SERVICE, "self.tx.send(Data::RelayRegions(regions)).ok();", ""),
 }
