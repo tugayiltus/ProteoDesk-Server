@@ -7,7 +7,7 @@ COPY ${PACKAGE} /tmp/rustdesk.deb
 RUN echo "${CLIENT_SHA256}  /tmp/rustdesk.deb" | sha256sum -c - \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      /tmp/rustdesk.deb xvfb xauth openbox xterm xdotool imagemagick dbus dbus-x11 \
+      /tmp/rustdesk.deb ca-certificates xvfb xauth openbox xterm xdotool imagemagick dbus dbus-x11 \
       libegl1 libgles2 libgl1-mesa-dri libayatana-appindicator3-1 netcat-openbsd procps \
       tesseract-ocr tesseract-ocr-eng \
  && rm -rf /var/lib/apt/lists/* /tmp/rustdesk.deb /etc/machine-id /var/lib/dbus/machine-id
