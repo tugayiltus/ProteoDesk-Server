@@ -470,6 +470,16 @@ async fn a_proven_device_gets_the_files_of_a_release(pool: PgPool) {
     assert_eq!(lab.events("update_release.added").await, [json!({ "channel": "stable", "packages": 1 })]);
     assert_eq!(lab.device().await["verified"], true);
 
+    // The same list can be taken again. Devices get the one that was taken last.
+    assert_eq!(lab.root.post("/updates/metadata", Value::Null).await.status, StatusCode::NO_CONTENT);
+    // A package needs an offer.
+    assert_eq!(ask(&lab, 1, "targets", PACKAGE).await.0, StatusCode::NOT_FOUND);
+    let policy = json!({ "policy": { "channel": "stable", "rule": { "mode": "automatic" } } });
+    assert_eq!(lab.root.call(Method::PUT, "/update-policy", policy).await.status, StatusCode::NO_CONTENT);
+    let machine = json!({ "version": "1.5.0", "platform": "windows", "architecture": "x86_64", "kind": "msi" }).to_string();
+    let offer = json!({ "updates": "available", "mode": "automatic", "version": VERSION, "file": PACKAGE });
+    assert_eq!(lab.send("update-check", &key(1), &machine).await.1, offer);
+
     let content: Value = serde_json::from_slice(CONTENT).unwrap();
     assert_eq!(ask(&lab, 1, "targets", PACKAGE).await, (StatusCode::OK, content.clone()));
     let hashed = format!("{}.{PACKAGE}", "a1".repeat(32));
@@ -488,11 +498,11 @@ async fn a_proven_device_gets_the_files_of_a_release(pool: PgPool) {
     }
 
     std::fs::write(folder.path().join("releases/secret.json"), "{}").unwrap();
+    std::fs::write(folder.path().join("secret.json"), "{}").unwrap();
     let hidden = format!("{}.../secret.json", "a1".repeat(32));
     for (part, name) in [
         ("targets", "../secret.json"),
         ("targets", hidden.as_str()),
-        ("targets", "metadata"),
         ("targets", ""),
         ("metadata", "../../secret.json"),
         ("metadata", PACKAGE),
@@ -500,6 +510,18 @@ async fn a_proven_device_gets_the_files_of_a_release(pool: PgPool) {
         assert_eq!(ask(&lab, 1, part, name).await.0, StatusCode::NOT_FOUND, "{part} {name}");
     }
     assert_eq!(ask(&lab, 2, "targets", PACKAGE).await.0, StatusCode::UNAUTHORIZED);
+
+    // The offer from before does not help when the release is stopped.
+    for (stop, go) in [("paused_at = now()", "paused_at = NULL"), ("withdrawn = true", "withdrawn = false")] {
+        for (change, status) in [(stop, StatusCode::NOT_FOUND), (go, StatusCode::OK)] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE update_releases SET {change}")))
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(ask(&lab, 1, "targets", PACKAGE).await.0, status, "{change}");
+        }
+    }
+    assert_eq!(ask(&lab, 1, "metadata", "timestamp.json").await.0, StatusCode::OK);
 }
 
 #[sqlx::test]
@@ -516,9 +538,46 @@ async fn a_release_that_is_no_longer_signed_is_withdrawn(pool: PgPool) {
     std::fs::write(desk.publisher.path("files").join("release-1.5.4.json"), "{}").unwrap();
     desk.publish(Bundle::new(1)).await;
     assert_eq!(desk.import().await.0, StatusCode::CREATED);
-    let listed = desk.root.get(RELEASES).await.body;
-    let withdrawn: Vec<_> = listed["items"].as_array().unwrap().iter().map(|item| item["withdrawn"].clone()).collect();
-    assert_eq!(withdrawn, [false, false, true]);
+    let withdrawn = async || {
+        let listed = desk.root.get(RELEASES).await.body;
+        let items = listed["items"].as_array().unwrap().iter();
+        items.map(|item| item["withdrawn"].as_bool().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(withdrawn().await, [false, false, true]);
+
+    // The signed list counts, also when the release that was asked for is refused.
+    std::fs::remove_file(desk.publisher.path("files").join("release-1.5.4.json")).unwrap();
+    desk.publish(Bundle::new(2)).await;
+    let wanted = json!({ "version": "9.9.9" });
+    assert_eq!(desk.root.post(RELEASES, wanted).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(withdrawn().await, [false, true, true]);
+}
+
+#[sqlx::test]
+async fn a_new_signed_list_is_taken_without_a_release(pool: PgPool) {
+    const METADATA: &str = "/updates/metadata";
+    let desk = Desk::new(&pool).await;
+    desk.publish(Bundle::new(1)).await;
+    assert_eq!(desk.import().await.0, StatusCode::CREATED);
+    std::fs::write(desk.publisher.path("files").join("release-1.5.4.json"), "{}").unwrap();
+    desk.publish(Bundle::new(2)).await;
+    assert_eq!(desk.root.post(METADATA, Value::Null).await.status, StatusCode::NO_CONTENT);
+    let places: Vec<_> = std::fs::read_dir(desk.folder.path().join("metadata"))
+        .unwrap()
+        .map(|place| place.unwrap().path())
+        .collect();
+    let [place] = places.as_slice() else { panic!("{places:?}") };
+    assert!(place.join("2.targets.json").exists());
+    assert_eq!(desk.root.get("/audit").await.body["items"][0]["action"], "update_metadata.refreshed");
+
+    // An older list changes nothing.
+    desk.publish(Bundle::new(1)).await;
+    assert_eq!(desk.root.post(METADATA, Value::Null).await.status, StatusCode::BAD_REQUEST);
+    assert!(place.join("2.targets.json").exists());
+
+    add_user(&desk.root, "ada").await;
+    let ada = desk.root.signed_in("ada", PASSWORD).await;
+    assert_eq!(ada.post(METADATA, Value::Null).await.status, StatusCode::FORBIDDEN);
 }
 
 #[test]

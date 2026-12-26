@@ -192,45 +192,61 @@ async fn a_staged_rollout_grows_from_its_pilot_group(pool: PgPool) {
     assert_eq!(offered(&lab).await, far);
 }
 
-/// Adds devices that installed the release without a problem.
-async fn installed(pool: &PgPool, version: &str, count: i32) {
+/// Adds results of other devices.
+async fn others(pool: &PgPool, version: &str, count: i32, failed: bool, staged: bool) {
     sqlx::query(
         "WITH added AS (INSERT INTO devices (id, rustdesk_id, uuid, owner_id, hostname, os) \
-         SELECT gen_random_uuid(), 'other-' || n, 'other-' || n, (SELECT owner_id FROM devices LIMIT 1), '', '' FROM generate_series(1, $2) n RETURNING id) \
-         INSERT INTO update_results (device_id, version, failed) SELECT id, $1, false FROM added",
+         SELECT id, id::text, id::text, owner_id, '', '' FROM (SELECT gen_random_uuid() AS id, (SELECT owner_id FROM devices LIMIT 1) AS owner_id \
+         FROM generate_series(1, $2)) new RETURNING id), \
+         offered AS (INSERT INTO update_offers (device_id, version, staged) SELECT id, $1, $4 FROM added) \
+         INSERT INTO update_results (device_id, version, failed) SELECT id, $1, $3 FROM added",
     )
     .bind(version)
     .bind(count)
+    .bind(failed)
+    .bind(staged)
     .execute(pool)
     .await
     .unwrap();
+}
+
+async fn staged(lab: &Lab, max_failures: u8) -> Value {
+    let group = lab.root.post("/device-groups", json!({ "name": "Pilots" })).await.body["id"].clone();
+    json!({ "mode": "staged", "pilot_group_id": group, "percent": 100, "max_failures": max_failures })
+}
+
+async fn first_release(lab: &Lab) -> Value {
+    lab.root.get("/updates/releases").await.body["items"][0].take()
 }
 
 #[sqlx::test]
 async fn too_many_failures_pause_a_staged_rollout(pool: PgPool) {
     let lab = Lab::enrolled(&pool).await;
     release(&pool, "1.5.5", "stable", false).await;
-    let group = lab.root.post("/device-groups", json!({ "name": "Pilots" })).await.body["id"].clone();
-    let staged = |max_failures: u8| json!({ "mode": "staged", "pilot_group_id": group, "percent": 100, "max_failures": max_failures });
-    installed(&pool, "1.5.5", 9).await;
+    others(&pool, "1.5.5", 27, false, true).await;
+    others(&pool, "1.5.5", 2, true, true).await;
 
-    // One of ten is exactly the limit.
-    set(&lab, "stable", staged(10)).await;
+    // Three of thirty are exactly the limit.
+    let mut rule = staged(&lab, 10).await;
+    set(&lab, "stable", rule.clone()).await;
     assert_eq!(offered(&lab).await, "1.5.5");
     assert_eq!(report(&lab, "1.5.5", "failed", "disk full").await, StatusCode::NO_CONTENT);
-    let release = async || lab.root.get("/updates/releases").await.body["items"][0].clone();
-    let state = release().await;
-    assert_eq!((&state["paused"], &state["installed"], &state["failed"]), (&json!(false), &json!(9), &json!(1)));
+    let state = first_release(&lab).await;
+    assert_eq!(
+        (&state["paused"], &state["installed"], &state["failed"]),
+        (&json!(false), &json!(27), &json!(3))
+    );
     // This device does not try the same version again by itself.
     assert_eq!(offered(&lab).await, Value::Null);
 
-    set(&lab, "stable", staged(9)).await;
+    rule["max_failures"] = json!(9);
+    set(&lab, "stable", rule).await;
     assert_eq!(report(&lab, "1.5.5", "failed", "disk still full").await, StatusCode::NO_CONTENT);
-    assert_eq!(release().await["paused"], true);
+    assert_eq!(first_release(&lab).await["paused"], true);
     assert_eq!(lab.events("update_release.paused").await, [json!({ "max_failures": 9 })]);
     // More good results do not end the pause, and it counts in every mode.
     assert_eq!(report(&lab, "1.5.5", "installed", "").await, StatusCode::NO_CONTENT);
-    assert_eq!(release().await["paused"], true);
+    assert_eq!(first_release(&lab).await["paused"], true);
     set(&lab, "stable", json!({ "mode": "automatic" })).await;
     assert_eq!(offered(&lab).await, Value::Null);
 
@@ -238,10 +254,38 @@ async fn too_many_failures_pause_a_staged_rollout(pool: PgPool) {
     assert_eq!(offered(&lab).await, "1.5.5");
     let changed = json!({ "paused": { "from": true, "to": false } });
     assert_eq!(lab.events("update_release.changed").await, [changed]);
+}
 
-    // Without a staged rollout failures do not pause the release for others.
+#[sqlx::test]
+async fn a_few_devices_cannot_stop_the_rollout_for_all(pool: PgPool) {
+    let lab = Lab::enrolled(&pool).await;
+    release(&pool, "1.5.5", "stable", false).await;
+    set(&lab, "stable", staged(&lab, 10).await).await;
+    // A device can say nothing about a release that it was not offered.
+    assert_eq!(report(&lab, "1.5.5", "failed", "").await, StatusCode::NOT_FOUND);
+    assert_eq!(first_release(&lab).await["failed"], 0);
+
+    // Two of two failed, and the failures outside the rollout do not count.
+    others(&pool, "1.5.5", 1, true, true).await;
+    others(&pool, "1.5.5", 5, true, false).await;
+    assert_eq!(offered(&lab).await, "1.5.5");
     assert_eq!(report(&lab, "1.5.5", "failed", "").await, StatusCode::NO_CONTENT);
-    assert_eq!(release().await["paused"], false);
+    assert_eq!(first_release(&lab).await["paused"], false);
+    // With the third one it stops.
+    others(&pool, "1.5.5", 1, true, true).await;
+    assert_eq!(report(&lab, "1.5.5", "failed", "again").await, StatusCode::NO_CONTENT);
+    assert_eq!(first_release(&lab).await["paused"], true);
+}
+
+#[sqlx::test]
+async fn failures_pause_nothing_without_a_staged_rollout(pool: PgPool) {
+    let lab = Lab::enrolled(&pool).await;
+    release(&pool, "1.5.5", "stable", false).await;
+    others(&pool, "1.5.5", 5, true, true).await;
+    set(&lab, "stable", json!({ "mode": "automatic" })).await;
+    assert_eq!(offered(&lab).await, "1.5.5");
+    assert_eq!(report(&lab, "1.5.5", "failed", "").await, StatusCode::NO_CONTENT);
+    assert_eq!(first_release(&lab).await["paused"], false);
 }
 
 #[sqlx::test]
@@ -249,6 +293,7 @@ async fn a_failed_device_tries_again_only_after_a_decision(pool: PgPool) {
     let lab = Lab::enrolled(&pool).await;
     release(&pool, "1.5.5", "stable", false).await;
     set(&lab, "stable", json!({ "mode": "automatic" })).await;
+    assert_eq!(offered(&lab).await, "1.5.5");
     assert_eq!(report(&lab, "1.5.5", "failed", "bad\u{7}disk").await, StatusCode::NO_CONTENT);
     // A repeated report is no second event.
     assert_eq!(report(&lab, "1.5.5", "failed", "bad\u{7}disk").await, StatusCode::NO_CONTENT);
@@ -300,8 +345,10 @@ async fn only_the_device_itself_reports_a_result(pool: PgPool) {
 async fn a_group_administrator_sees_the_own_results_and_decides_nothing(pool: PgPool) {
     let lab = Lab::enrolled(&pool).await;
     release(&pool, "1.5.5", "stable", false).await;
-    release(&pool, "1.5.6", "stable", false).await;
+    set(&lab, "stable", json!({ "mode": "automatic" })).await;
+    assert_eq!(offered(&lab).await, "1.5.5");
     assert_eq!(report(&lab, "1.5.5", "failed", "disk full").await, StatusCode::NO_CONTENT);
+    release(&pool, "1.5.6", "stable", false).await;
     let ada = add_user(&lab.root, "ada").await;
     let group = lab.root.post("/user-groups", json!({ "name": "Support" })).await.body["id"]
         .as_str()

@@ -9,6 +9,15 @@ ALTER TABLE update_releases
 -- The release that an administrator started for this device.
 ALTER TABLE devices ADD started_update text REFERENCES update_releases (version) ON DELETE SET NULL;
 
+-- What each device was offered. Only that can be downloaded and reported.
+CREATE TABLE update_offers (
+    device_id uuid NOT NULL REFERENCES devices (id) ON DELETE CASCADE,
+    version text NOT NULL REFERENCES update_releases (version) ON DELETE CASCADE,
+    -- Offered by a staged rollout. Only the results of these devices can pause it.
+    staged boolean NOT NULL,
+    PRIMARY KEY (device_id, version)
+);
+
 -- The last result of each release on a device.
 CREATE TABLE update_results (
     device_id uuid NOT NULL REFERENCES devices (id) ON DELETE CASCADE,

@@ -297,7 +297,13 @@ OFFER_MUTANTS = {
     "offer: release changed by group administrators": ("offers.rs", "pub async fn change(admin: Admin,", "pub async fn change(admin: Staff,"),
     "offer: start by group administrators": ("offers.rs", "pub async fn start(admin: Admin,", "pub async fn start(admin: Staff,"),
     "offer: results of other groups": ("offers.rs", 'devices::in_scope("o.device_id")', '"$1::uuid IS NULL OR true"'),
-    "offer: file without a proof": ("offers.rs", 'request.prove(&pool, "update-file").await?;', ""),
+    "offer: file without a proof": ("offers.rs", 'request.prove(&pool, "update-file").await?;', 'sqlx::query_scalar::<_, Uuid>("SELECT id FROM devices WHERE rustdesk_id = $1").bind(request.named_id()).fetch_one(&pool).await?;'),
+    "offer: file without an offer": ("offers.rs", "WHERE o.device_id = $1 AND r.version = $2", "WHERE $1::uuid IS NOT NULL AND r.version = $2"),
+    "offer: file of a paused release": ("offers.rs", "AND r.version = $2 AND r.paused_at IS NULL", "AND r.version = $2"),
+    "offer: file of a withdrawn release": ("offers.rs", "r.paused_at IS NULL AND NOT r.withdrawn)", "r.paused_at IS NULL)"),
+    "offer: result without an offer": ("offers.rs", "o.version = r.version AND o.device_id = $2)", "o.version = r.version AND o.device_id = $2 OR true)"),
+    "offer: one device stops the rollout": ("offers.rs", "const MIN_FAILURES: i64 = 3;", "const MIN_FAILURES: i64 = 1;"),
+    "offer: failures outside the rollout": ("offers.rs", "WHERE version = $1 AND staged)", "WHERE version = $1)"),
     "offer: result without a proof": ("offers.rs", 'request.prove(&pool, "update-result").await?;', 'sqlx::query_scalar("SELECT id FROM devices WHERE rustdesk_id = $1").bind(request.named_id()).fetch_one(&pool).await?;'),
 }
 RELEASE_MUTANTS = {
@@ -327,6 +333,8 @@ RELEASE_MUTANTS = {
     "release: list for group administrators": ("releases.rs", "pub async fn list(_: Admin,", "pub async fn list(_: crate::sessions::Staff,"),
     "release: file outside its folder": ("releases.rs", "if !is_file_name(name) || ", "if "),
     "release: still offered after it was withdrawn": ("releases.rs", ".json' <> ALL($1)", ".json' <> ALL($1) AND false"),
+    "release: list of devices not renewed": ("releases.rs", "join(self.last(METADATA).await?.to_string())", 'join("1")'),
+    "release: renewal by group administrators": ("releases.rs", "pub async fn refresh(admin: Admin,", "pub async fn refresh(admin: crate::sessions::Staff,"),
     "release: wrong root at the start": ("releases.rs", "root_version(&root)?;\n        anyhow", "anyhow"),
 }
 UPDATE_MUTANTS = {

@@ -73,8 +73,9 @@ paths:
   /api/devices/update-file:
     post:
       description: >-
-        Sends one file of a release. The purpose in the proof is update-file. The metadata is always the newest
-        one that the service accepted, because it names every release.
+        Sends one file of a release. The purpose in the proof is update-file. A target needs an offer to this
+        device, and neither a pause nor a withdrawal since then. The metadata is always the newest one that the
+        service accepted, because it names every release.
       parameters:
         - { name: X-ProteoDesk-Device, in: header, required: true, schema: { type: string, maxLength: 64 } }
         - { name: X-ProteoDesk-Challenge, in: header, required: true, schema: { type: string } }
@@ -102,7 +103,8 @@ paths:
   /api/devices/update-result:
     post:
       description: >-
-        Reports how an installation went. The purpose in the proof is update-result. A device is not offered a
+        Reports how an installation went. The purpose in the proof is update-result. Only a version that was
+        offered to this device can be reported. A device is not offered a
         version again that failed there until an administrator decides. Too many failures pause a staged rollout.
       parameters:
         - { name: X-ProteoDesk-Device, in: header, required: true, schema: { type: string, maxLength: 64 } }

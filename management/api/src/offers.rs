@@ -23,6 +23,8 @@ use crate::updates::{self, Channel, Policy, Rule};
 
 const INVALID_REQUEST: ApiError = ApiError::BadRequest("The request body is not valid");
 const UNKNOWN_RELEASE: ApiError = ApiError::Unknown("This release does not exist");
+/// One or two devices alone cannot stop the rollout for all others.
+const MIN_FAILURES: i64 = 3;
 const MAX_REASON: usize = 200;
 const MINUTES_PER_HOUR: u16 = 60;
 
@@ -146,6 +148,17 @@ pub async fn check(State(pool): State<PgPool>, request: DeviceRequest) -> Result
         Ok(machine) => find(&pool, device, &policy, &machine).await?,
         Err(_) => None,
     };
+    if let Some((version, _)) = &found {
+        sqlx::query(
+            "INSERT INTO update_offers (device_id, version, staged) VALUES ($1, $2, $3) \
+             ON CONFLICT (device_id, version) DO UPDATE SET staged = $3 WHERE update_offers.staged <> $3",
+        )
+        .bind(device)
+        .bind(version)
+        .bind(matches!(policy.rule, Rule::Staged { .. }))
+        .execute(&pool)
+        .await?;
+    }
     Ok(Json(match found {
         Some((version, file)) => json!({ "updates": "available", "mode": mode, "version": version, "file": file }),
         None => json!({ "updates": "none", "mode": mode }),
@@ -162,20 +175,25 @@ struct Wish {
 
 /// Sends a file of a release, or of the newest signed metadata, to a proven device.
 pub async fn file(folder: Folder, State(pool): State<PgPool>, request: DeviceRequest) -> Result<Response, ApiError> {
-    request.prove(&pool, "update-file").await?;
+    let device = request.prove(&pool, "update-file").await?;
     let Wish { version, part, name } = serde_json::from_slice(&request.body).map_err(|_| INVALID_REQUEST)?;
     let Some(Extension(source)) = folder else {
         return Err(ApiError::NotFound);
     };
-    // The newest metadata names all releases. Older metadata would be refused by a device that saw the newest.
-    let kept: Option<String> = sqlx::query_scalar(match part {
-        Part::Metadata => "SELECT version FROM update_releases WHERE $1 <> '' ORDER BY added_at DESC LIMIT 1",
-        Part::Targets => "SELECT version FROM update_releases WHERE version = $1",
-    })
-    .bind(version)
-    .fetch_optional(&pool)
-    .await?;
-    let file = source.file(&kept.ok_or(ApiError::NotFound)?, part, &name).await?.ok_or(ApiError::NotFound)?;
+    // Every proven device may read the signed list. A package needs an offer that still counts.
+    let allowed = matches!(part, Part::Metadata)
+        || sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM update_offers o JOIN update_releases r USING (version) \
+             WHERE o.device_id = $1 AND r.version = $2 AND r.paused_at IS NULL AND NOT r.withdrawn)",
+        )
+        .bind(device)
+        .bind(&version)
+        .fetch_one(&pool)
+        .await?;
+    if !allowed {
+        return Err(ApiError::NotFound);
+    }
+    let file = source.file(&version, part, &name).await?.ok_or(ApiError::NotFound)?;
     Ok(([(CONTENT_TYPE, "application/octet-stream")], Body::from_stream(ReaderStream::new(file))).into_response())
 }
 
@@ -204,12 +222,15 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
     let reason = devices::clean(&report.reason, MAX_REASON);
 
     let mut transaction = pool.begin().await?;
-    // The lock lets the reports of a release count one after the other.
-    sqlx::query("SELECT FROM update_releases WHERE version = $1 FOR UPDATE")
-        .bind(&report.version)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(UNKNOWN_RELEASE)?;
+    // The lock lets the reports of a release count one after the other. A device reports only what it was offered.
+    sqlx::query(
+        "SELECT FROM update_releases r WHERE version = $1 AND EXISTS (SELECT FROM update_offers o WHERE o.version = r.version AND o.device_id = $2) FOR UPDATE",
+    )
+    .bind(&report.version)
+    .bind(device)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or(UNKNOWN_RELEASE)?;
     let changed = sqlx::query(
         "INSERT INTO update_results (device_id, version, failed, reason) VALUES ($1, $2, $3, $4) \
          ON CONFLICT (device_id, version) DO UPDATE SET failed = $3, reason = $4, at = now() \
@@ -244,14 +265,16 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Pauses a release when more than this percentage of its installations failed.
+/// Pauses a release when more than this percentage of its staged installations failed, on enough devices.
 async fn pause_after_failures(connection: &mut PgConnection, version: &str, max_failures: u8) -> sqlx::Result<()> {
     let paused = sqlx::query(
         "UPDATE update_releases SET paused_at = now() WHERE version = $1 AND paused_at IS NULL \
-         AND (SELECT count(*) FILTER (WHERE failed) * 100 > count(*) * $2 FROM update_results WHERE version = $1)",
+         AND (SELECT count(*) FILTER (WHERE failed) >= $3 AND count(*) FILTER (WHERE failed) * 100 > count(*) * $2 \
+              FROM update_results JOIN update_offers USING (device_id, version) WHERE version = $1 AND staged)",
     )
     .bind(version)
     .bind(i64::from(max_failures))
+    .bind(MIN_FAILURES)
     .execute(&mut *connection)
     .await?;
     if paused.rows_affected() == 0 {

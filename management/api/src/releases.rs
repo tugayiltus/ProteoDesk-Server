@@ -21,6 +21,7 @@ use tough::error::Error as Fault;
 use tough::schema::{Root, Signed};
 use tough::{FilesystemTransport, IntoVec, Prefix, Repository, RepositoryLoader, TargetName};
 use url::Url;
+use uuid::Uuid;
 
 use crate::audit::{self, Event};
 use crate::http::{ApiError, Input, Page};
@@ -207,8 +208,16 @@ impl Source {
 
     /// The number of the last accepted metadata, 0 before the first check.
     async fn accepted(&self) -> anyhow::Result<u64> {
+        self.last(TRUSTED).await
+    }
+
+    /// The highest number of the folders in this one, 0 without any.
+    async fn last(&self, place: &str) -> anyhow::Result<u64> {
         let mut last = 0;
-        let mut folders = fs::read_dir(self.folder.join(TRUSTED)).await.context("cannot read the accepted metadata")?;
+        let mut folders = match fs::read_dir(self.folder.join(place)).await {
+            Err(error) if error.kind() == ErrorKind::NotFound && place != TRUSTED => return Ok(0),
+            folders => folders.context("cannot read the accepted metadata")?,
+        };
         while let Some(folder) = folders.next_entry().await.context("cannot read the accepted metadata")? {
             last = last.max(folder.file_name().to_str().and_then(|name| name.parse().ok()).unwrap_or(0));
         }
@@ -263,13 +272,37 @@ impl Source {
         opened
     }
 
-    /// A file of a release that was checked. None when there is no such file.
+    /// Opens the bundle and applies its signed list: a release that it no longer names is withdrawn, and devices get the
+    /// new metadata. This does not depend on what happens with a release of the bundle afterwards.
+    async fn refresh(&self, pool: &PgPool) -> Result<Repository, Problem> {
+        let bundle = self.open().await?;
+        let signed: Vec<_> = bundle.targets().signed.targets.keys().map(|name| name.raw().to_owned()).collect();
+        sqlx::query("UPDATE update_releases SET withdrawn = 'release-' || version || '.json' <> ALL($1)")
+            .bind(signed)
+            .execute(pool)
+            .await
+            .context("cannot withdraw releases")?;
+        let published = self.folder.join(METADATA);
+        let draft = published.join(DRAFT);
+        remove(&draft).await?;
+        fs::create_dir_all(&published).await.context("cannot write to the update folder")?;
+        bundle.cache_metadata(&draft, true).await?;
+        let before = self.last(METADATA).await?;
+        fs::rename(&draft, published.join((before + 1).to_string()))
+            .await
+            .context("cannot publish the accepted metadata")?;
+        if before > 0 {
+            remove(&published.join(before.to_string())).await?;
+        }
+        Ok(bundle)
+    }
+
+    /// A file of a release that was checked, or of the newest metadata. None when there is no such file.
     pub async fn file(&self, version: &str, part: Part, name: &str) -> anyhow::Result<Option<fs::File>> {
-        let folder = self.folder.join(RELEASES).join(version);
         let path = match part {
-            Part::Metadata => folder.join(METADATA).join(name),
+            Part::Metadata => self.folder.join(METADATA).join(self.last(METADATA).await?.to_string()).join(name),
             // The metadata can ask for `<hash>.<name>`.
-            Part::Targets => folder.join(match name.split_once('.') {
+            Part::Targets => self.folder.join(RELEASES).join(version).join(match name.split_once('.') {
                 Some((hash, plain)) if hash.len() == SHA256_DIGITS => plain,
                 _ => name,
             }),
@@ -286,8 +319,8 @@ impl Source {
     }
 
     /// Checks the release in the bundle and copies its files to `folder`. What is checked is the copy.
-    async fn take(&self, version: &str, folder: &Path) -> Result<(Manifest, Vec<String>), Problem> {
-        let bundle = self.open().await?;
+    async fn take(&self, pool: &PgPool, version: &str, folder: &Path) -> Result<Manifest, Problem> {
+        let bundle = self.refresh(pool).await?;
         let name = TargetName::new(format!("release-{version}.json"))?;
         let signed = bundle.targets().signed.targets.get(&name).ok_or(Problem::Refused(NOT_SIGNED))?;
         if signed.length > MAX_MANIFEST_BYTES {
@@ -307,9 +340,7 @@ impl Source {
         }
         // Devices check the release again with these.
         bundle.save_target(&name, folder, Prefix::None).await?;
-        bundle.cache_metadata(folder.join(METADATA), true).await?;
-        let signed = bundle.targets().signed.targets.keys().map(|name| name.raw().to_owned()).collect();
-        Ok((manifest, signed))
+        Ok(manifest)
     }
 }
 
@@ -341,21 +372,45 @@ pub async fn import(admin: Admin, State(pool): State<PgPool>, source: Folder, In
     let copy = releases.join(UNCHECKED);
     // A request that was interrupted can have left it.
     remove(&copy).await?;
-    match source.take(&version, &copy).await {
-        Ok((manifest, signed)) => keep(&admin, &pool, &manifest, &signed, &copy, &releases.join(&version)).await,
-        Err(Problem::Internal(error)) => Err(error.into()),
-        Err(Problem::Refused(reason)) => {
-            let event = Event {
-                actor: admin.actor(),
-                action: "update_release.refused",
-                scope: "updates",
-                target: &version,
-                changes: json!({ "reason": reason }),
-            };
-            audit::record(&mut *pool.acquire().await?, event).await?;
-            Err(ApiError::BadRequest(reason))
-        }
+    match source.take(&pool, &version, &copy).await {
+        Ok(manifest) => keep(&admin, &pool, &manifest, &copy, &releases.join(&version)).await,
+        Err(problem) => Err(refused(admin.actor(), &pool, &version, problem).await?),
     }
+}
+
+/// Records why a bundle was not taken.
+async fn refused(actor: Option<(Uuid, &str)>, pool: &PgPool, target: &str, problem: Problem) -> Result<ApiError, ApiError> {
+    let reason = match problem {
+        Problem::Internal(error) => return Err(error.into()),
+        Problem::Refused(reason) => reason,
+    };
+    let event = Event {
+        actor,
+        action: "update_release.refused",
+        scope: "updates",
+        target,
+        changes: json!({ "reason": reason }),
+    };
+    audit::record(&mut *pool.acquire().await?, event).await?;
+    Ok(ApiError::BadRequest(reason))
+}
+
+/// Takes only the signed list of the bundle: for withdrawn releases, and before the old list expires.
+pub async fn refresh(admin: Admin, State(pool): State<PgPool>, source: Folder) -> Result<StatusCode, ApiError> {
+    let Extension(source) = source.ok_or(NO_FOLDER)?;
+    let _busy = source.busy.lock().await;
+    if let Err(problem) = source.refresh(&pool).await {
+        return Err(refused(admin.actor(), &pool, "", problem).await?);
+    }
+    let event = Event {
+        actor: admin.actor(),
+        action: "update_metadata.refreshed",
+        scope: "updates",
+        target: "",
+        changes: json!({}),
+    };
+    audit::record(&mut *pool.acquire().await?, event).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Copies the files of one folder and waits until they are on the disk.
@@ -380,17 +435,12 @@ async fn remove(folder: &Path) -> anyhow::Result<()> {
 }
 
 /// Puts the checked copy in its place.
-async fn keep(admin: &Admin, pool: &PgPool, manifest: &Manifest, signed: &[String], copy: &Path, place: &Path) -> Result<StatusCode, ApiError> {
+async fn keep(admin: &Admin, pool: &PgPool, manifest: &Manifest, copy: &Path, place: &Path) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     sqlx::query("INSERT INTO update_releases (version, channel, manifest) VALUES ($1, $2, $3)")
         .bind(&manifest.version)
         .bind(manifest.channel.name())
         .bind(Stored(manifest))
-        .execute(&mut *transaction)
-        .await?;
-    // The publisher withdraws a release by no longer signing it.
-    sqlx::query("UPDATE update_releases SET withdrawn = 'release-' || version || '.json' <> ALL($1)")
-        .bind(signed)
         .execute(&mut *transaction)
         .await?;
     let event = Event {

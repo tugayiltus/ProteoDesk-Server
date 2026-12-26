@@ -2,7 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Panel } from "@/components/console";
-import { Check, Field, Select } from "@/components/form";
+import { Check, Field, Select, TextForm } from "@/components/form";
 import { ErrorMessage } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import { api, type PolicyTarget, type UpdateMode, type UpdatePolicy } from "@/lib/api";
@@ -19,7 +19,7 @@ const MODES: Record<UpdateMode, string> = {
   pinned: "Pinned to one version",
 };
 const MODE_NAMES = Object.keys(MODES) as UpdateMode[];
-const CHANNELS = { stable: "Stable", beta: "Beta", preview: "Preview" };
+export const CHANNELS = { stable: "Stable", beta: "Beta", preview: "Preview" };
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const SOURCES = { device: "this device", device_group: "its device group", global: "the policy for all devices" };
 
@@ -231,6 +231,13 @@ type DeviceProps = { id: string; name: string; mode: UpdateMode; source: keyof t
 
 /** Opens the policy of a device from its row in a list. */
 export function PolicyPanel({ id, name, mode, source }: DeviceProps) {
+  const refresh = useRefresh("updates", "audit");
+  const [started, setStarted] = useState("");
+  const start = async (version: string) => {
+    setStarted("");
+    await api.startUpdate(id, version);
+    setStarted(version);
+  };
   return (
     <Panel
       title={`Update policy of ${name}`}
@@ -243,6 +250,19 @@ export function PolicyPanel({ id, name, mode, source }: DeviceProps) {
     >
       <p className="text-sm">{policyText(mode, source)}</p>
       <AssignedPolicy target={`/devices/${id}`} />
+      <section aria-labelledby="start-update" className="grid gap-2">
+        <h3 id="start-update" className="font-semibold">
+          Manual update
+        </h3>
+        <p className="text-sm text-muted-foreground">
+          In the mode Manual the device is offered the version that is started here. In the other modes a start lets it
+          try a failed version again.
+        </p>
+        <TextForm label="Version to install" action="Start update" send={start} onSent={refresh} />
+        <p role="status" className="text-sm">
+          {started && `The update to ${started} is started.`}
+        </p>
+      </section>
     </Panel>
   );
 }

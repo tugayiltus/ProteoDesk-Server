@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Console, Pager } from "@/components/console";
 import { Field, Select, TextForm } from "@/components/form";
 import { ErrorMessage } from "@/components/message";
+import { Releases, UpdateResults } from "@/components/releases";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -24,10 +25,12 @@ export default function UpdatesPage() {
         <>
           <h1 className="text-xl font-semibold">Updates</h1>
           <p className="text-sm text-muted-foreground">
-            There is no source for releases yet, so no device is offered an update. The policies are kept for it.
+            A device is offered the newest release that its policy allows. ProteoDesk clients do not install updates by
+            themselves yet.
           </p>
           {session.is_admin && (
             <>
+              <Releases />
               <ExpectedVersion />
               <section aria-labelledby="global-policy" className="grid gap-2">
                 <h2 id="global-policy" className="font-semibold">
@@ -37,6 +40,7 @@ export default function UpdatesPage() {
               </section>
             </>
           )}
+          <UpdateResults />
           <Versions />
           <Devices isAdmin={session.is_admin} />
         </>

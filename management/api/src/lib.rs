@@ -118,6 +118,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/updates/expected", get(updates::expected).put(updates::expect))
         .route("/updates/releases", get(releases::list).post(releases::import))
         .route("/updates/releases/{version}", patch(offers::change))
+        .route("/updates/metadata", post(releases::refresh))
         .route("/updates/results", get(offers::results))
         .route("/devices/{id}/update", post(offers::start))
         .route("/updates/devices", get(updates::installed))
