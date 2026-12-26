@@ -1,0 +1,68 @@
+#!/bin/sh
+
+# PROVIDE: proteodesk_hbbs
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+#
+# Add the following lines to /etc/rc.conf.local or /etc/rc.conf
+# to enable this service:
+#
+# proteodesk_hbbs_enable (bool):            Set to NO by default.
+#               Set it to YES to enable proteodesk_hbbs.
+# proteodesk_hbbs_ip (string):              Set IP address/hostname of relay server to use
+#               Defaults to "127.0.0.1", please replace with your server hostname/IP.
+# proteodesk_hbbs_args (string):            Set extra arguments to pass to proteodesk_hbbs
+#               Default is "-r ${proteodesk_hbbs_ip} -k _".
+# proteodesk_hbbs_user (string):            Set user that proteodesk_hbbs will run under
+#               Default is "root".
+# proteodesk_hbbs_group (string):           Set group that proteodesk_hbbs will run under
+#               Default is "wheel".
+
+. /etc/rc.subr
+
+name=proteodesk_hbbs
+desc="ProteoDesk ID/Rendezvous Server"
+rcvar=proteodesk_hbbs_enable
+
+load_rc_config $name
+
+: ${proteodesk_hbbs_enable:=NO}
+: ${proteodesk_hbbs_ip:=127.0.0.1}
+: ${proteodesk_hbbs_args="-r ${proteodesk_hbbs_ip} -k _"}
+: ${proteodesk_hbbs_user:=proteodesk}
+: ${proteodesk_hbbs_group:=proteodesk}
+
+pidfile=/var/run/proteodesk_hbbs.pid
+command=/usr/sbin/daemon
+procname=/usr/local/libexec/proteodesk-server/hbbs
+proteodesk_hbbs_chdir=/var/db/proteodesk-server
+command_args="-p ${pidfile} -o /var/log/proteodesk-hbbs.log ${procname} ${proteodesk_hbbs_args}"
+## If you want the daemon to do its log over syslog, comment out the above line and remove the comment from the below replacement
+#command_args="-p ${pidfile} -T ${name} ${procname} ${proteodesk_hbbs_args}"
+
+start_precmd=proteodesk_hbbs_startprecmd
+
+proteodesk_hbbs_startprecmd()
+{
+    if [ -e ${pidfile} ]; then
+        chown ${proteodesk_hbbs_user}:${proteodesk_hbbs_group} ${pidfile};
+    else
+        install -o ${proteodesk_hbbs_user} -g ${proteodesk_hbbs_group} /dev/null ${pidfile};
+    fi
+    if [ -e ${proteodesk_hbbs_chdir} ]; then
+        chown -R ${proteodesk_hbbs_user}:${proteodesk_hbbs_group} ${proteodesk_hbbs_chdir};
+        chmod -R 770 ${proteodesk_hbbs_chdir};
+    else
+        mkdir -m 770 ${proteodesk_hbbs_chdir};
+        chown ${proteodesk_hbbs_user}:${proteodesk_hbbs_group} ${proteodesk_hbbs_chdir};
+    fi
+    if [ -e /var/log/proteodesk-hbbs.log ]; then
+        chown -R ${proteodesk_hbbs_user}:${proteodesk_hbbs_group} /var/log/proteodesk-hbbs.log;
+        chmod 660 /var/log/proteodesk-hbbs.log;
+    else
+        install -o ${proteodesk_hbbs_user} -g ${proteodesk_hbbs_group} /dev/null /var/log/proteodesk-hbbs.log;
+        chmod 660 /var/log/proteodesk-hbbs.log;
+    fi
+}
+
+run_rc_command "$1"
