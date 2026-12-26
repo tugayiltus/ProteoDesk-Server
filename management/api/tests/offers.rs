@@ -344,6 +344,11 @@ async fn a_failed_device_tries_again_only_after_a_decision(pool: PgPool) {
     release(&pool, "1.5.5", "stable", false).await;
     set(&lab, "stable", json!({ "mode": "automatic" })).await;
     assert_eq!(offered(&lab).await, "1.5.5");
+    // A pause also holds back a device without a failure.
+    assert_eq!(change(&lab.root, "1.5.5", json!({ "paused": true })).await, StatusCode::NO_CONTENT);
+    assert_eq!(offered(&lab).await, Value::Null);
+    assert_eq!(change(&lab.root, "1.5.5", json!({ "paused": false })).await, StatusCode::NO_CONTENT);
+    assert_eq!(offered(&lab).await, "1.5.5");
     assert_eq!(report(&lab, "1.5.5", "failed", "bad\u{7}disk").await, StatusCode::NO_CONTENT);
     // A repeated report is no second event.
     assert_eq!(report(&lab, "1.5.5", "failed", "bad\u{7}disk").await, StatusCode::NO_CONTENT);
@@ -363,6 +368,14 @@ async fn a_failed_device_tries_again_only_after_a_decision(pool: PgPool) {
     set(&lab, "stable", json!({ "mode": "manual" })).await;
     assert_eq!(lab.root.post(&start, json!({ "version": "1.5.5" })).await.status, StatusCode::NO_CONTENT);
     assert_eq!(report(&lab, "1.5.5", "installed", "").await, StatusCode::NO_CONTENT);
+    assert_eq!(offered(&lab).await, Value::Null);
+    // Also by a failure, so resuming the release does not start it again.
+    assert_eq!(lab.root.post(&start, json!({ "version": "1.5.5" })).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(offered(&lab).await, "1.5.5");
+    assert_eq!(report(&lab, "1.5.5", "failed", "").await, StatusCode::NO_CONTENT);
+    for paused in [true, false] {
+        assert_eq!(change(&lab.root, "1.5.5", json!({ "paused": paused })).await, StatusCode::NO_CONTENT);
+    }
     assert_eq!(offered(&lab).await, Value::Null);
 
     assert_eq!(report(&lab, "9.9.9", "installed", "").await, StatusCode::NOT_FOUND);
