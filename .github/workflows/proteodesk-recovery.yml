@@ -1,0 +1,54 @@
+name: proteodesk-recovery
+
+on:
+  pull_request:
+    branches: [proteodesk/develop]
+    paths:
+      - .github/workflows/proteodesk-recovery.yml
+      - management/deploy/**
+      - management/tests/recovery/**
+      - management/tests/device_proof.py
+      - management/tests/seed.py
+      - management/api/migrations/**
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            management/api/target
+          key: recovery-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('management/api/Cargo.lock') }}
+      - run: management/tests/recovery/run.sh 2>&1 | tee "$RUNNER_TEMP/recovery.log"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recovery-log
+          path: ${{ runner.temp }}/recovery.log
