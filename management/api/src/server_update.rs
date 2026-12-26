@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use time::OffsetDateTime;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::releases::{Image, Manifest, Problem, Source};
@@ -31,6 +33,7 @@ const VERSION_SETTING: &str = "PROTEODESK_VERSION";
 const HISTORY: &str = "history.json";
 const BACKUPS: &str = "backups";
 const MAX_VERSION_PARTS: usize = 4;
+const END_LIMIT: Duration = Duration::from_secs(1);
 
 const BUSY: Problem = Problem::Refused("Another update is running");
 const WRONG_VERSION: Problem = Problem::Refused("The version is not valid");
@@ -288,8 +291,9 @@ impl<I: Installation> Helper<I> {
         })
     }
 
-    fn start(&self) -> Result<OwnedMutexGuard<()>, Problem> {
-        self.busy.clone().try_lock_owned().map_err(|_| BUSY)
+    async fn start(&self) -> Result<OwnedMutexGuard<()>, Problem> {
+        // An update shows its end a moment before it is over.
+        timeout(END_LIMIT, self.busy.clone().lock_owned()).await.map_err(|_| BUSY)
     }
 
     /// Checks the release and starts the update. The same request again gives the same update.
@@ -297,7 +301,7 @@ impl<I: Installation> Helper<I> {
         if let Some(run) = self.history().await?.into_iter().find(|run| run.id == id) {
             return Ok(run);
         }
-        let busy = self.start()?;
+        let busy = self.start().await?;
         let plan = self.plan(&version).await?;
         if plan.lasting_changes && !accept_lasting_changes {
             return Err(NOT_RECOVERABLE);
@@ -328,7 +332,7 @@ impl<I: Installation> Helper<I> {
 
     /// Goes back to what ran before the last update.
     async fn recover(self: &Arc<Self>, id: Uuid, accept_old_backup: bool, by: Option<String>) -> Result<Run, Problem> {
-        let busy = self.start()?;
+        let busy = self.start().await?;
         let last = self.history().await?.pop();
         let mut run = last.filter(|run| run.id == id && run.outcome != Some(Outcome::Failed)).ok_or(NO_BACKUP)?;
         if run.outcome == Some(Outcome::Recovered) {

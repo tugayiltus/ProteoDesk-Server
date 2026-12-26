@@ -603,7 +603,7 @@ HELPER_MUTANTS = {
     "helper: only known settings": ("server_update.rs", 'name == VERSION_SETTING || PARTS.iter().any(|(_, setting)| *setting == name)', '!name.is_empty()'),
     "helper: settings with a version": ("server_update.rs", 'anyhow::ensure!(is_version(images.version()), "{VERSION_SETTING} has no valid version");', ''),
     "helper: the same request again": ("server_update.rs", 'find(|run| run.id == id)', 'find(|_| false)'),
-    "helper: one update at a time": ("server_update.rs", 'self.busy.clone().try_lock_owned().map_err(|_| BUSY)', 'Arc::<tokio::sync::Mutex<()>>::default().try_lock_owned().map_err(|_| BUSY)'),
+    "helper: one update at a time": ("server_update.rs", 'timeout(END_LIMIT, self.busy.clone().lock_owned())', 'timeout(END_LIMIT, Arc::<Mutex<()>>::default().lock_owned())'),
     "helper: a complete backup": ("server_update.rs", 'anyhow::ensure!(self.installation.test_backup(&backup).await? == run.migration, "the backup is not complete");', 'self.installation.test_backup(&backup).await?;'),
     "helper: free space": ("server_update.rs", 'self.installation.check_space(&backup).await?;', ''),
     "helper: the health of the new version": ("server_update.rs", 'self.installation.check_health().await\n    }\n\n    /// Ends', 'Ok(())\n    }\n\n    /// Ends'),
