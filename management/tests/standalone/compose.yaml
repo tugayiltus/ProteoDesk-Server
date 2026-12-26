@@ -53,6 +53,20 @@ services:
   controller:
     <<: *server
     networks: { lab: { ipv4_address: 172.31.77.16 } }
+  # Two clients that nobody gives a server, to see whom they ask by themselves. run.sh starts them with the built client.
+  alone:
+    <<: *server
+    extends: { file: compose.yaml, service: target }
+    profiles: [alone]
+    image: proteodesk-lab-client-built
+    hostname: lab-alone
+    networks: { lab: { ipv4_address: 172.31.77.17 } }
+  alone-stock:
+    <<: *server
+    extends: { file: compose.yaml, service: target }
+    profiles: [alone]
+    hostname: lab-alone-stock
+    networks: { lab: { ipv4_address: 172.31.77.18 } }
 
 networks:
   lab:

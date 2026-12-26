@@ -24,6 +24,8 @@ BUILT = os.environ["STANDALONE_CLIENT"] == "built"
 COMPOSE = ["docker", "compose", "-f", str(LAB / "compose.yaml"), "-f", str(LAB / "hbbs.yaml"), "-f", str(HERE / "compose.yaml")]
 if BUILT:
     COMPOSE += ["-f", str(LAB / "built.yaml")]
+PROGRAM = "/usr/local/bin/proteodesk"
+SERVER_PROGRAM = f"readlink /proc/$(pgrep -f '^{PROGRAM} --server' | head -1)/exe"
 URL = os.environ["API_URL"]
 CONSOLE = "https://localhost:8443"
 OUTSIDE = "1.1.1.1"
@@ -36,11 +38,15 @@ ADDRESSES = {
     "172.31.77.14": "hbbr",
     "172.31.77.15": "target",
     "172.31.77.16": "controller",
+    "172.31.77.17": "alone",
+    "172.31.77.18": "alone-stock",
 }
 # While a container is away, the resolver of Docker passes its name on like any other. That is not a question of ours.
 INSIDE = {f"name {name}." for name in (*ADDRESSES.values(), "api")}
-CLIENTS = {"target", "controller"}
+CLIENTS = {"target", "controller", "alone", "alone-stock"}
+ALONE = ["docker", "exec", "proteodesk-lab-alone-1"]
 VENDOR = "name api.rustdesk.com."  # The older hbbs still asks it for updates.
+PUBLIC = re.compile(r"name (.*\.)?rustdesk\.com\.$")  # The servers of RustDesk for everybody.
 
 
 def compose(*arguments: str) -> str:
@@ -162,12 +168,34 @@ def outbound(upgraded: int) -> None:
     if BUILT:
         theirs = sorted(found.get("target", {}))
         check("the built client asks for nothing outside", not theirs, theirs)
+        by_itself = sorted(found.get("alone", {}))
+        check("a built client without a server asks for nothing outside", not by_itself, by_itself)
+        stock = sorted(found.get("alone-stock", {}))
+        check("a stock client without a server asks a public one, so the recorder would show it", any(PUBLIC.match(what) for what in stock), stock)
+
+
+def without_server() -> None:
+    """The built client that nobody gives a server runs, and it has none."""
+    ready = wait(lambda: run_client(ALONE, "--get-id")[1] != "", 60)
+    program = sh(ALONE, SERVER_PROGRAM)
+    server = run_client(ALONE, "--option", "custom-rendezvous-server")[1]
+    check("a built client without a server runs", ready and program == PROGRAM and server == "", (program, server))
+
+
+def asked_without_server() -> None:
+    """Whom the commands of a client without a server ask. Only a note: a person runs them, the client does not by itself."""
+    for arguments in (["--deploy", "--token", "synthetic"], ["--assign", "--token", "synthetic", "--user_name", "bob"]):
+        before = len(recorded())
+        code, text = run_client(ALONE, *arguments)
+        time.sleep(3)
+        names = {name for line in recorded()[before:] for name in re.findall(r"172\.31\.77\.17\D.* (?:A|AAAA)\? ([^ ]+)", line)}
+        print(f"note without a server | {arguments[0]} | exit {code} | asks for {sorted(names) or 'nothing'} | {text.splitlines()[-1:]}", flush=True)
 
 
 def built_client(console: Console, group: str) -> None:
     """The target is the built client, and it proves itself to the service, which it does only over a trusted certificate."""
-    program = sh(TARGET, "readlink /proc/$(pgrep -f '^/usr/local/bin/proteodesk --server' | head -1)/exe")
-    check("the target runs the built client", program == "/usr/local/bin/proteodesk", program)
+    program = sh(TARGET, SERVER_PROGRAM)
+    check("the target runs the built client", program == PROGRAM, program)
     policy = console.call("POST", "/strategies", {"name": "Standalone", "options": {"enable-remote-printer": "N"}})["id"]
     console.call("PUT", f"/device-groups/{group}/strategy", {"strategy_id": policy})
     check("the built client takes its strategy from its own server", wait(lambda: strategy.option("enable-remote-printer") == "N", strategy.PATIENCE), "")
@@ -199,6 +227,7 @@ def main() -> int:
         check(f"the target runs {arguments[0]}", done == 0, text.splitlines()[-1:])
     if BUILT:
         built_client(console, group)
+        without_server()
     console_pages("before")
     work("before", console, target)
 
@@ -227,6 +256,8 @@ def main() -> int:
     check("the restart keeps accounts, devices, records and the session of the console", state(console) == kept, kept)
     console_pages("after the restart")
     work("after the restart", console, target)
+    if BUILT:
+        without_server()
 
     account = next(row["id"] for row in console.call("GET", "/users?page_size=100")["items"] if row["username"] == "bob")
     login = {"username": "bob", "password": bob["password"], "id": "standalone", "uuid": "c3RhbmRhbG9uZQ=="}
@@ -241,6 +272,8 @@ def main() -> int:
     sh(CONTROLLER, f"getent hosts {ASKED}")
     time.sleep(3)
     outbound(upgraded)
+    if BUILT:
+        asked_without_server()
     print("failed:", failures or "none")
     return 1 if failures else 0
 

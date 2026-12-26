@@ -99,3 +99,5 @@ jobs:
             management/tests/standalone/target/*.log
             management/tests/standalone/target/target
             management/tests/standalone/target/controller
+            management/tests/standalone/target/alone
+            management/tests/standalone/target/alone-stock
