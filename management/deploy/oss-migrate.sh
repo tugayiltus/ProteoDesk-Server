@@ -85,8 +85,8 @@ make_backup() {
     refuse_running "$source"
     case $target/ in "$source"/*) fail 'the backup must not be in the folder of the old server' ;; esac
     name=rustdesk-$(date -u +%Y%m%dT%H%M%SZ)
-    [ ! -e "$target/$name" ] || fail "$target/$name is already there"
     make_folder "$target"
+    [ ! -e "$target/$name" ] || fail "$target/$name is already there"
     # What an interrupted run left has the private key and must not stay.
     rm -rf "$target"/.rustdesk-backup.*
     partial=$(mktemp -d "$target/.rustdesk-backup.XXXXXX")
