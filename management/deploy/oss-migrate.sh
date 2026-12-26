@@ -59,6 +59,11 @@ case $command in
 esac
 need_root
 umask 077
+# Once, here. Later a path with a link is a path that somebody changed.
+source=$(realpath -m "$source")
+[ -z "$target" ] || target=$(realpath -m "$target")
+[ -z "$installation" ] || installation=$(realpath -m "$installation")
+[ -z "$backup" ] || backup=$(realpath -m "$backup")
 
 OSS_FORMAT=1
 START_SECONDS=60
@@ -78,12 +83,10 @@ make_backup() {
     local name partial
     open_source
     refuse_running "$source"
-    target=$(realpath -m "$target")
     case $target/ in "$source"/*) fail 'the backup must not be in the folder of the old server' ;; esac
     name=rustdesk-$(date -u +%Y%m%dT%H%M%SZ)
     [ ! -e "$target/$name" ] || fail "$target/$name is already there"
     make_folder "$target"
-    refuse_open_path "$target"
     # What an interrupted run left has the private key and must not stay.
     rm -rf "$target"/.rustdesk-backup.*
     partial=$(mktemp -d "$target/.rustdesk-backup.XXXXXX")
@@ -110,9 +113,8 @@ make_backup() {
 
 entry() { sed -n "s/^$1=//p" "$backup/manifest"; }
 check_backup() {
-    [ -f "$backup/manifest" ] && [ -f "$backup/$SUMS" ] || fail "$backup is not a backup of oss-migrate.sh"
-    backup=$(realpath "$backup")
     refuse_open_path "$backup"
+    [ -f "$backup/manifest" ] && [ -f "$backup/$SUMS" ] || fail "$backup is not a backup of oss-migrate.sh"
     (cd "$backup" && sha256sum --check --quiet --strict "$SUMS" >&2) || fail "the backup $backup is damaged"
     [ "$(entry format)" = "$OSS_FORMAT" ] || fail 'the backup has a format that this program does not know'
     [ "$(sums_of "$backup/files")" = "$(cat "$backup/files.sums")" ] || fail "the backup $backup is damaged"
@@ -125,12 +127,11 @@ check_backup() {
 open_installation() {
     [ -f "$installation/compose.yaml" ] || fail "$installation has no compose.yaml"
     [ -d "$installation/data" ] || fail "$installation has no folder data"
-    installation=$(realpath "$installation")
     data=$(realpath "$installation/data")
     case $data/ in "$source"/*) fail 'the old server and the installation must not share a folder' ;; esac
     case $source/ in "$data"/*) fail 'the old server and the installation must not share a folder' ;; esac
     refuse_open_path "$installation"
-    refuse_open_path "$(dirname "$data")"
+    refuse_open_path "$data" server
     [ "$(stat -c %d "$installation")" = "$(stat -c %d "$data")" ] || fail "$data must be on the same file system as $installation"
     refuse_links "$data" "${DATA_FILES[@]}" .env
     notes=$installation/oss-migration
@@ -318,7 +319,6 @@ has_files() { # folder
 }
 
 migrate() {
-    source=$(realpath "$source")
     need_sqlite
     check_backup
     open_installation
@@ -393,7 +393,6 @@ source_works() {
 
 take_back() {
     local container finished
-    source=$(realpath -m "$source")
     need_sqlite
     check_backup
     open_installation
@@ -410,7 +409,7 @@ take_back() {
     [ ! -e "$source" ] || refuse_links "$source" "${DATA_FILES[@]}"
     if [ "$(noted step)" != back-start ]; then
         if ! source_works; then
-            [ ! -e "$source" ] || refuse_open_path "$(dirname "$source")"
+            [ ! -e "$source" ] || refuse_open_path "$source" server
             [ -n "$replace" ] || fail "the files in $source are not usable. --replace writes those of the backup there and keeps the present ones"
             case $(noted step) in back-*) ;; *) note_step back-source ;; esac
         fi

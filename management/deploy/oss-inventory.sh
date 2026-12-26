@@ -24,6 +24,7 @@ done
 [ -n "$source" ] || usage
 need_root
 umask 077
+source=$(realpath -m "$source")
 open_source
 
 copy=$(mktemp -d)

@@ -271,6 +271,29 @@ sudo chown root "$area/shared"
 sudo chmod 1777 "$area/shared"
 check 'a folder like /tmp is good enough' to_shared
 
+# The check of a folder that belongs to the user of a server, alone.
+cat >"$work/path.sh" <<'END'
+set -euo pipefail
+. "$1/recovery.sh"
+. "$1/oss-source.sh"
+refuse_open_path "$2" server
+END
+server_path() { run_script bash "$work/path.sh" "$scripts" "$1"; } # path
+weaker() { # command...
+    local scripts=$work/weaker
+    "$@"
+}
+sudo cp -a "$MANAGEMENT/deploy" "$work/weaker"
+sudo sed -i -e 's/\[ -n "$sticky" \] || return 0/return 0/' -e '/ is a link\. Nothing goes through it"$/d' "$work/weaker/oss-source.sh"
+sudo mkdir "$area/shared/of-server"
+sudo chown 12345 "$area/shared/of-server"
+check 'a folder of a server below folders of root is accepted' server_path "$old"
+check 'one of somebody else below a folder like /tmp is refused' refused "can change the folder $area/shared/of-server." server_path "$area/shared/of-server"
+broken 'one of somebody else below a folder like /tmp is refused' weaker refused 'can change the folder' server_path "$area/shared/of-server"
+trap_at "$area/stock" "$area/link"
+check 'a path with a link is refused' refused 'is a link' server_path "$area/link/old"
+broken 'a path with a link is refused' weaker refused 'is a link' server_path "$area/link/old"
+
 echo '--- databases that no server made'
 for part in view trigger; do
     sudo cp -a "$old" "$work/with-$part"
@@ -301,8 +324,10 @@ END
 sudo chmod 755 "$area/bin/sqlite3"
 users_of_sqlite() { # The first call only asks for the safe mode, without a database.
     sudo install -m 666 /dev/null "$area/users"
-    run_script env "PATH=$area/bin:$PATH" "$scripts/oss-inventory.sh" --source "$old" && [ "$(wc -l <"$area/users")" -gt 5 ] &&
-        is "$(tail -n +2 "$area/users" | sed 's/look\..*/look/' | sort -u)" '65534 65534 65534 /run/proteodesk-look'
+    run_script env "PATH=$area/bin:$PATH" "$scripts/oss-inventory.sh" --source "$old" && [ "$(wc -l <"$area/users")" -gt 5 ] || return 1
+    local user group groups folder
+    read -r user group groups folder < <(tail -n +2 "$area/users" | sed 's/look\..*/look/' | sort -u | paste -sd ' ' -)
+    [ "$user" -ge 2000000000 ] && is "$group $groups $folder" "$user $user /run/proteodesk-look"
 }
 check 'sqlite3 reads the database without the rights of root, beside no other file' users_of_sqlite
 broken 'sqlite3 reads the database without the rights of root' unprotected users_of_sqlite

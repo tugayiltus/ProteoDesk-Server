@@ -17,8 +17,11 @@ COMPARED_OPTIONS=(hbbs:port hbbs:relay-servers hbbs:relay-regions hbbs:key hbbs:
 SECRET_KEY_BYTES=64
 # The first one with the option -safe.
 SQLITE_VERSION=3.37
-# The user and group "nobody", which own nothing.
-NOBODY=65534
+# Above the numbers that systems give to accounts and containers. Each run starts at another one.
+FIRST_LOOK_USER=2000000000
+LAST_LOOK_USER=2100000000
+LOOK_USER_STEP=5000000
+look_user=''
 # Folders with a database for this user, each with the process that made it.
 LOOKS=/run/proteodesk-look
 COPY_ATTEMPTS=10
@@ -42,32 +45,43 @@ refuse_links() { # folder, names...
             fail "$folder/$name is a link or not a regular file. Nothing goes through it"
     done
 }
-# Root writes only below folders that nobody else can change, up to "/". Otherwise somebody could put another folder in the place
-# of the right one. In a folder with the sticky bit, such as /tmp, nobody can move what belongs to root.
-refuse_open_path() { # folder, which must exist
-    local folder
-    folder=$(realpath "$1")
-    while :; do
-        [ "$(stat -c %u "$folder")" = 0 ] && [ -z "$(find "$folder" -maxdepth 0 -perm /022 ! -perm -1000)" ] ||
+# Root writes only below folders that nobody else can change. Otherwise somebody could put another folder in the place of the
+# right one. In a folder with the sticky bit, such as /tmp, nobody can move what belongs to root, so there the next one must.
+# The programs resolve each path once, at their start. A path that is no longer the same has got a link since then.
+refuse_open_path() { # path without links, "server" when the last folder may belong to the user of a server
+    local folder=/ rest=${1#/} owner writable sticky='' part
+    [ "$(realpath -m "$1")" = "$1" ] || fail "a part of the path $1 is a link. Nothing goes through it"
+    while [ -L "$folder" ] || [ -e "$folder" ]; do
+        [ ! -L "$folder" ] || fail "$folder is a link. Nothing goes through it"
+        owner=$(stat -c %u "$folder")
+        writable=$(find "$folder" -maxdepth 0 -perm /022)
+        if [ -z "$rest" ] && [ "${2:-}" = server ]; then
+            [ -n "$sticky" ] || return 0
+            writable=''
+        fi
+        sticky=''
+        if [ -n "$writable" ] && [ -n "$rest" ] && [ -k "$folder" ]; then sticky=yes writable=''; fi
+        if [ "$owner" != 0 ] || [ -n "$writable" ]; then
             fail "others than root can change the folder $folder. Correct it with 'chown root $folder' and 'chmod go-w $folder', or use another place"
-        [ "$folder" != / ] || return 0
-        folder=$(dirname "$folder")
+        fi
+        [ -n "$rest" ] || return 0
+        part=${rest%%/*}
+        rest=${rest#"$part"} rest=${rest#/}
+        folder=${folder%/}/$part
     done
 }
-make_folder() { # folder: with all that is missing above it
-    local above=$1
-    until [ -e "$above" ]; do above=$(dirname "$above"); done
-    refuse_open_path "$above"
+make_folder() { # path without links: with all that is missing above it
+    refuse_open_path "$1"
     mkdir -p "$1"
+    refuse_open_path "$1"
 }
 # Goes into the folder of a server, which belongs to its user. Afterwards only names without a folder are safe to change.
-enter() { # folder
+enter() { # path without links
     local checked
-    refuse_open_path "$(dirname "$1")"
-    [ ! -L "$1" ] || fail "$1 is a link. Nothing goes through it"
-    checked=$(stat -c %d:%i "$1")
-    cd "$1"
-    [ "$(stat -c %d:%i .)" = "$checked" ] || fail "somebody changed $1 meanwhile"
+    refuse_open_path "$1" server
+    checked=$(stat -c '%u %d:%i' "$1")
+    cd -P "$1"
+    [ "$(pwd -P)" = "$1" ] && [ "$(stat -c '%u %d:%i' .)" = "$checked" ] || fail "somebody changed $1 meanwhile"
 }
 # SQLite follows this file to others and can delete them. A server that was stopped leaves none.
 has_journal() { [ -s "$1/$DATABASE_FILE-journal" ]; } # folder
@@ -137,10 +151,25 @@ query() ( # folder with a copy, SQL
     [ ! -f "$1/$DATABASE_FILE-wal" ] || files+=("$1/$DATABASE_FILE-wal")
     look=$(mktemp -d "$LOOKS.$$.XXXXXX") || exit 1
     trap 'rm -rf "${look:?}"' EXIT
-    cp -- "${files[@]}" "$look/" && chown -R "$NOBODY:$NOBODY" "$look" && cd "$look" &&
-        setpriv --reuid "$NOBODY" --regid "$NOBODY" --clear-groups --no-new-privs env -i "PATH=$PATH" \
+    # Only root can open the folder, so the copy covers it for this one program.
+    mkdir "$look/copy" && cp -- "${files[@]}" "$look/copy/" && chown -R "$look_user:$look_user" "$look/copy" &&
+        unshare --mount sh -euc 'mount --bind "$1/copy" "$1"; cd "$1"; shift; exec "$@"' sh "$look" \
+            setpriv --reuid "$look_user" --regid "$look_user" --clear-groups --no-new-privs env -i "PATH=$PATH" \
             sqlite3 -safe -init /dev/null -batch -noheader -bail "$DATABASE_FILE" "PRAGMA trusted_schema=OFF; $2"
 )
+# A user and group without an account and without a process, so that nothing else has the rights of sqlite3.
+choose_look_user() {
+    local used candidate
+    # A process can end meanwhile.
+    used=$({ cat /proc/[0-9]*/status 2>/dev/null || true; } | awk '/^[UG]id:/ { for (field = 2; field <= 5; field++) print $field }')
+    for ((candidate = FIRST_LOOK_USER + $$; candidate < LAST_LOOK_USER; candidate += LOOK_USER_STEP)); do
+        if ! getent passwd "$candidate" >/dev/null && ! getent group "$candidate" >/dev/null && ! grep -qx "$candidate" <<<"$used"; then
+            look_user=$candidate
+            return 0
+        fi
+    done
+    fail "all users that sqlite3 could run as are in use ($FIRST_LOOK_USER to $LAST_LOOK_USER)"
+}
 # What runs that were killed left behind.
 remove_old_looks() {
     local look process
@@ -360,14 +389,14 @@ need_sqlite() {
     command -v sqlite3 >/dev/null || fail 'the program sqlite3 is missing. Install it with the package manager of this computer'
     answer=$(sqlite3 -safe :memory: 'SELECT 1' 2>/dev/null) || answer=''
     [ "$answer" = 1 ] || fail "this sqlite3 has no safe mode for foreign databases. Version $SQLITE_VERSION or later is needed"
-    command -v setpriv >/dev/null || fail 'the program setpriv is missing. It is a part of util-linux'
+    command -v setpriv >/dev/null && command -v unshare >/dev/null || fail 'the programs setpriv and unshare are missing. They are a part of util-linux'
+    choose_look_user
     remove_old_looks
 }
 open_source() {
     local program words container
     need_sqlite
     [ -d "$source" ] || fail "there is no folder $source"
-    source=$(realpath "$source")
     refuse_links "$source" "${DATA_FILES[@]}" .env
     ! has_journal "$source" || fail "$source/$DATABASE_FILE-journal shows a change that did not end. Start hbbs of the old server, stop it cleanly and try again"
     for program in hbbs hbbr; do
