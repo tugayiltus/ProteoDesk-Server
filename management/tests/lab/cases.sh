@@ -31,12 +31,12 @@ launch() { # password
   in_target rm -f /tmp/typed || true
   compose exec -d controller sh -c "rustdesk --connect $TARGET_ID --password '$1' >/tmp/connect.log 2>&1"
 }
-# hbbs reports a peer as offline after a restart until its next heartbeat.
+# After a restart hbbs first does not listen yet, then reports a peer as offline until its next heartbeat.
 connect() { # password
   local started=$SECONDS i
   for i in 1 2 3 4 5 6 7 8; do
     launch "$1"; sleep 5
-    ui_log | grep -q 'desktop is offline' || break
+    ui_log | grep -qE 'desktop is offline|Failed to connect to hbbs:21116: Connection refused' || break
   done
   WAITED="ready after $((SECONDS - started))s, attempts=$i"
 }
@@ -44,11 +44,13 @@ connect() { # password
 note_input() { # moment
   { echo "$(date -u +%T) $1"; in_target sh -c 'xdotool getmouselocation; xdotool getwindowfocus getwindowname; xdotool search --onlyvisible --name . getwindowname %@ getwindowgeometry %@'; } >>"$OUT/typing.txt" 2>&1 || true
 }
+# The pointer moves before the click. When it already rests on the spot, the client can send the click without a position:
+# a mouse move of its own at the start of the session (0,0) counts as the move of the user, and the click lands there.
 type_marker() { # prints session | none
   local i
   note_input "before the text"
   for i in 1 2 3 4 5; do
-    in_controller sh -c 'w=$(xdotool search --onlyvisible --name "Remote Desktop" | head -1); [ -n "$w" ] && xdotool windowactivate $w mousemove 250 200 click 1 && sleep 0.5 && xdotool type --delay 80 "echo ok > /tmp/typed" && xdotool key Return' || true
+    in_controller sh -c 'w=$(xdotool search --onlyvisible --name "Remote Desktop" | head -1); [ -n "$w" ] && xdotool windowactivate $w mousemove 200 230 sleep 0.1 mousemove 250 200 click 1 && sleep 0.5 && xdotool type --delay 80 "echo ok > /tmp/typed" && xdotool key Return' || true
     sleep 1
     note_input "after attempt $i"
     if [ "$(in_target cat /tmp/typed || true)" = ok ]; then echo session; return; fi
@@ -60,13 +62,16 @@ type_marker() { # prints session | none
 }
 path_type() { ui_log | grep -oE '(TCP punch|Relay|UDP|IPv6|WebRTC|Local)[A-Za-z ]* secure_connection ok' | tail -1 || true; }
 shot() { in_controller import -window root /tmp/case.png && compose cp "controller:/tmp/case.png" "$OUT/$1.png" >/dev/null 2>&1; }
-recreate_hbbs() { LAB_ALWAYS_USE_RELAY="$1" compose up -d --no-build --no-deps hbbs >/dev/null 2>&1; }
-# A refusal means: no login on the target, with the reason shown by the client.
-refusal() { # name password
-  local before after result=refused
-  before="$(video_starts)"; launch "$2"; sleep 10; shot "$1"; after="$(video_starts)"
+recreate_hbbs() { LAB_ALWAYS_USE_RELAY="$1" compose up -d --no-build --no-deps hbbs hbbr >/dev/null 2>&1; }
+# The client only draws some reasons and does not log them, so the picture is read as well.
+shown() { ui_log; in_controller sh -c 'import -window root -resize 300% png:- | tesseract stdin stdout' || true; }
+# A refusal means: no login on the target, and the client gives the expected reason. No login alone can have any reason.
+refusal() { # name password reason
+  local before after reason result=refused
+  before="$(video_starts)"; launch "$2"; sleep 10; shot "$1"; reason="$(shown)"; after="$(video_starts)"
+  grep -qiF "$3" <<<"$reason" || result="refused without the reason"
   [ "$before" = "$after" ] || result=session
-  report "$1" refused "$result" "$(ui_log | grep -iE 'mismatch|offline|wrong|Connection closed' | tail -1 | sed -E 's/.*\] //' | cut -c1-140)"
+  report "$1" refused "$result" "expected reason: $3; given: $(grep -iE 'mismatch|offline|wrong|Connection closed' <<<"$reason" | tail -1 | sed -E 's/.*\] //' | cut -c1-140)"
 }
 
 case_direct() { connect "$PASSWORD"; local r; r=$(type_marker); shot direct; report direct session "$r" "$(path_type); $WAITED"; }
@@ -74,11 +79,11 @@ case_relay() {
   recreate_hbbs Y; connect "$PASSWORD"; local r; r=$(type_marker); shot relay
   report relay session "$r" "$(path_type); $WAITED; hbbr: $(compose logs --since 90s hbbr | grep -ciE 'pair|relay') lines"
 }
-case_wrong-password() { refusal wrong-password wrong-password; }
+case_wrong-password() { refusal wrong-password wrong-password 'Wrong password'; }
 case_wrong-key() {
   local key; key="$(in_controller rustdesk --option key | tail -1)"
   in_controller rustdesk --option key "$WRONG_KEY"; sleep 1
-  refusal wrong-key "$PASSWORD"
+  refusal wrong-key "$PASSWORD" 'Key mismatch'
   in_controller rustdesk --option key "$key"
 }
 case_restart() { recreate_hbbs N; compose restart hbbs hbbr >/dev/null 2>&1; connect "$PASSWORD"; local r; r=$(type_marker); shot server-restart; report server-restart session "$r" "$(path_type); $WAITED"; }

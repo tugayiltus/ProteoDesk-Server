@@ -79,10 +79,11 @@ def client_log(machine: list[str]) -> str:
 
 
 def types(machine: list[str], tries: int = 5) -> bool:
+    # The pointer moves before the click, see type_marker in cases.sh.
     for _ in range(tries):
         sh(
             machine,
-            'w=$(xdotool search --onlyvisible --name "Remote Desktop" | head -1); [ -n "$w" ] && xdotool windowactivate $w mousemove 250 200 click 1'
+            'w=$(xdotool search --onlyvisible --name "Remote Desktop" | head -1); [ -n "$w" ] && xdotool windowactivate $w mousemove 200 230 sleep 0.1 mousemove 250 200 click 1'
             ' && sleep 0.5 && xdotool type --delay 80 "echo ok > /tmp/typed" && xdotool key Return',
         )
         time.sleep(1.5)
@@ -269,6 +270,7 @@ def main() -> int:
             subprocess.run(["docker", "network", "connect", "--alias", "api", network, proxy], check=True)
         allowed("management service back", CONTROLLER, "TCP punch")
 
+    subprocess.run([*FILES, "up", "-d", "--no-build", "--no-deps", "hbbr"], check=True, capture_output=True)
     group = console.call("POST", "/device-groups", {"name": "Lab admission"})["id"]
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "bob", "--device_group_name", "Lab admission"]):
         code, text = rustdesk(TARGET, *arguments)

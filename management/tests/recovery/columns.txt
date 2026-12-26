@@ -1,0 +1,50 @@
+# Every table and column of the database. A new one makes the test of backup and restore fail until it is here.
+# "+" marks what lets somebody in or keeps somebody out. restore.sh must treat it: a restore may only take access away.
+# "+*" is a table that it empties. "=" marks data, settings and policies, which come from the backup as they were.
+_sqlx_migrations: =version =description =installed_on =success =checksum =execution_time
+address_book_peers: =book_id =rustdesk_id =alias =username =hostname =platform =note =tags =secret_id
+address_book_shares: =id +book_id +user_id +user_group_id +everyone +rule
+address_book_tags: =book_id =name =color
+address_books: =id +owner_id =name
+admin_rights: +user_id +user_group_id +name
+alarms: =id =device_id =rustdesk_id =kind =first_at =last_at =count =peer_id =peer_name =address =message =nonces
+api_tokens: =id =name =token_hash =user_id =scopes =created_at =expires_at +revoked_at =last_used_at
+audit_events: =id =at =actor_id =actor_name =action =scope =target =changes
+connection_notes: =connection_id =author_id =author_name =text =changed_at
+connection_sessions: =id =connection_id =conn_id =reached_at =authorized_at =ended_at
+connections: =id =decided_at =user_id =username =device_id =rustdesk_id =address =connection_type =transport =allowed =reason =roles =forbidden =attempts
+control_roles: =id =name +forbidden =created_at
+device_challenges: +* =challenge_hash =device_id =expires_at
+device_group_access: +device_group_id +user_group_id +control_role_id
+device_groups: =id =name =created_at =strategy_id =update_policy
+device_id_changes: =number =device_id =old_id =new_id =state =requested_by =requested_at =expires_at =finished_at
+device_policies: =device_id =revision =strategy_id =strategy_revision =options =offered_at =applied_revision =applied_at =rejected
+device_versions: =id =device_id =version =previous =at
+devices: =id =rustdesk_id =uuid +owner_id =hostname =os =os_user =version =cpu =memory =created_at =last_seen_at +device_group_id =enrolled_at +public_key +disabled_at =verified_at =strategy_id =last_proven_at =update_policy =started_update
+directories: +provider_id +url +search_account +base +people +login_attribute +id_attribute =answered_at
+disconnect_orders: =session_id =expires_at =confirmed_at
+file_events: =id =nonce =session_id =at =direction =path =is_file =file_count =files
+former_device_ids: =rustdesk_id =device_id
+identity_providers: =id =name +issuer +client_id +sign_up +checks_factor
+log_retention: =only_row =days
+login_failures: =id =key =at
+mail_settings: =only_row =host =port =security =username =sender
+one_time_codes: +* =code_hash =user_id =expires_at =used_at =recovery =provider_id
+password_receipts: =owner =user_id =received_at
+provider_groups: +provider_id +name +user_group_id
+recovery_codes: +* =user_id =code_hash
+saved_password_settings: =only_row +personal +shared
+sealed_secrets: +kind +owner =key_id =sealed +changed_at
+sessions: +* =token_hash =user_id =kind =created_at =expires_at =revoked_at =id =second_factor =authenticated_at
+sign_in_flows: +* =state_hash =provider_id =kind =network =nonce =verifier =expires_at =browser_hash =code_hash =device_id =device_uuid =device_name =device_os =device_address =invite_hash =returned_at =user_id =subject =groups =authenticated_at =confirmed_at
+sign_in_settings: =only_row =second_factor
+sign_in_steps: +* =reference_hash =user_id =kind =tries =expires_at =code_hash =address
+strategies: =id =name =revision =created_at
+strategy_revisions: =strategy_id =revision =options =copied_from =created_by =created_at
+update_offers: =device_id =version =staged =downloads
+update_releases: =version =channel =manifest =added_at =approved_at =paused_at =withdrawn
+update_results: =device_id =version =failed =reason =at
+update_settings: =only_row =policy =expected_version =server_window
+user_group_members: +user_group_id +user_id
+user_groups: =id =name +members_visible =created_at
+users: =id =username =display_name +password_hash +is_admin +disabled_at =created_at =strategy_id +totp_since =totp_step +email +provider_id +subject +absent_since
