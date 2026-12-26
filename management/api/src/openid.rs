@@ -493,7 +493,11 @@ pub async fn sign_up(
             "users",
             json!({ "display_name": display_name, "is_admin": false, "provider": provider_name }),
         ),
-        None => ("session.refused", "sessions", json!({ "reason": "name taken", "provider": provider_name })),
+        None => (
+            "session.refused",
+            "sessions",
+            sessions::with_client(json!({ "reason": "name taken", "provider": provider_name })),
+        ),
     };
     let event = Event {
         actor: None,

@@ -380,8 +380,13 @@ async fn audit_shows_actor_scope_time_and_no_secrets(pool: PgPool) {
     assert!(update["at"].as_str().unwrap().ends_with('Z'));
     assert_eq!(find("setup.complete")["actor"], "root");
     assert_eq!(find("session.refused")["target"], "root");
+    // Where the sign-in came from, as in `Console::new`.
+    assert_eq!(
+        find("session.refused")["changes"],
+        json!({ "reason": "wrong password", "address": "192.0.2.1" })
+    );
     find("user.create");
-    find("session.create");
+    assert_eq!(find("session.create")["changes"], json!({ "kind": "console", "address": "192.0.2.1" }));
 
     let text = audit.to_string();
     for secret in [
@@ -446,6 +451,20 @@ async fn the_attempt_limit_sees_through_the_trusted_proxy_only(pool: PgPool) {
         );
     }
     assert_eq!(wrong_sign_in(&app, "198.51.100.9:1000", "203.0.113.99").await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test]
+async fn the_audit_log_has_the_address_that_the_trusted_proxy_reports(pool: PgPool) {
+    admin(&pool).await;
+    let app = proteodesk_management::behind_proxy(proteodesk_management::router(pool.clone()), "192.0.2.1".parse().unwrap());
+    wrong_sign_in(&app, "192.0.2.1:1000", "198.51.100.1, 203.0.113.5").await;
+    wrong_sign_in(&app, "198.51.100.9:1000", "203.0.113.6").await;
+    wrong_sign_in(&app, "[::ffff:192.0.2.1]:1000", "2001:db8::7").await;
+    let addresses: Vec<String> = sqlx::query_scalar("SELECT changes->>'address' FROM audit_events WHERE action = 'session.refused' ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(addresses, ["203.0.113.5", "198.51.100.9", "2001:db8::7"]);
 }
 
 #[sqlx::test]

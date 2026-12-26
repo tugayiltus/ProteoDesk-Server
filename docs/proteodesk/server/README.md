@@ -105,6 +105,8 @@ A lower `PROTEODESK_MAX_BOOK_ENTRIES` deletes nothing. A book above it only take
 
 The audit log holds who created, shared, renamed or deleted a shared address book. It does not hold changes of entries and tags in any address book. Device passwords that a client sends with an address book entry are stored only when an administrator [allows it](../web/README.md#save-device-passwords-in-address-books).
 
+The audit log also holds the IP address of the client for each sign-in and for each refused sign-in of a known account. An IP address can be personal data, and these records have no end date.
+
 The audit log cannot be changed through the API. The database owner can still remove that protection, so limit who has the database password.
 
 The API deletes connections, file transfers and alarms after 180 days, once an hour while it runs. An administrator changes this time in the [console](../web/README.md#read-the-logs). It never deletes the log of administrators, so watch the size of the database.
