@@ -2,6 +2,7 @@
 # Used after ../lab/compose.yaml and ../lab/hbbs.yaml, so relative paths start in ../lab. See run.sh for the variables.
 x-server: &server
   dns: ["192.0.2.53"] # Nobody answers there, but run.sh sees the question.
+  dns_search: ["."] # Not the domain of the computer.
   restart: unless-stopped
 
 services:
@@ -13,7 +14,7 @@ services:
     healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], interval: 1s, retries: 60 }
   management:
     <<: *server
-    image: debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+    image: ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 # 24.04, the system of the computer that builds the service.
     user: "${STANDALONE_USER:?}"
     command: ["/service", "serve"]
     environment:

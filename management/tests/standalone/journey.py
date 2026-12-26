@@ -33,6 +33,8 @@ ADDRESSES = {
     "172.31.77.15": "target",
     "172.31.77.16": "controller",
 }
+# While a container is away, the resolver of Docker passes its name on like any other. That is not a question of ours.
+INSIDE = {f"name {name}." for name in (*ADDRESSES.values(), "api")}
 STOCK_CLIENTS = {"target", "controller"}
 
 
@@ -124,6 +126,8 @@ def outbound() -> None:
         source, to, rest = packet.groups()
         name = re.search(r" (?:A|AAAA|HTTPS|SRV|TXT|PTR)\? ([^ ]+)", rest)
         what = f"name {name[1]}" if name else f"address {to}"
+        if what in INSIDE:
+            continue
         seen = found.setdefault(ADDRESSES.get(source, source), {})
         seen[what] = seen.get(what, 0) + 1
     for container, seen in sorted(found.items()):
@@ -136,7 +140,8 @@ def outbound() -> None:
 
 
 def main() -> int:
-    check("the service runs", wait(healthy, 60), URL)
+    if not wait(healthy, 60):
+        raise SystemExit("the service does not run")
     old = migration()
     code = compose("exec", "-T", "management", "/service", "setup-code")
     setup = f"{URL}/admin/v1/setup"
