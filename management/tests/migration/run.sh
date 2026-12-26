@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# Tests oss-inventory.sh and oss-migrate.sh with a stock server that has synthetic devices: what they report and refuse,
+# that nothing gets lost, and that every step can be interrupted. clients.sh does the same with real clients.
+set -euo pipefail
+# shellcheck source=common.sh
+. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+DEVICES=40
+OLD=proteodesk-migration-old
+OLD_LABEL=proteodesk-migration-old
+old=$work/old
+backups=$work/backups
+
+finish() {
+    code=$?
+    trap - EXIT
+    if [ "$code" != 0 ]; then
+        echo '--- last command'
+        tail -n 40 "$work/last" || true
+        echo '--- services'
+        compose logs --tail 30 || true
+    fi
+    docker ps --all --quiet --filter "label=$OLD_LABEL" | xargs --no-run-if-empty docker rm --force >/dev/null || true
+    remove_site || true
+    docker network rm "$PROJECT" >/dev/null 2>&1 || true
+    sudo rm -rf "${work:?}"
+    exit "$code"
+}
+trap finish EXIT
+
+old_server() { # name, program, arguments...
+    docker create --name "$1" --label "$OLD_LABEL" --network none --env ALWAYS_USE_RELAY=N --volume "$old:/root" "$STOCK" "${@:2}" >/dev/null
+}
+until_logged() { # container, text
+    for _ in $(seq 60); do
+        [[ $(docker logs "$1" 2>&1) != *"$2"* ]] || return 0
+        sleep 1
+    done
+    return 1
+}
+from_old=(--source "$old" --hbbs "$OLD-hbbs" --hbbr "$OLD-hbbr")
+to_site=(--source "$old" --installation "$site")
+rehearse() { migration rehearse "${from_old[@]}" --installation "$site" --owner root; }
+migrate() { migration migrate "${to_site[@]}" --owner root --backup "$backup" "$@"; }
+go_back() { migration back "${to_site[@]}" --backup "$backup" "$@"; }
+new_backup() {
+    sleep 1 # The name of a backup has its second.
+    migration backup "${from_old[@]}" --to "$backups" && backup=$(sudo find "$backups" -mindepth 1 -maxdepth 1 | sort | tail -1)
+}
+
+old_unchanged() { is "$(fingerprint "$old")" "$old_files"; }
+site_empty() { is "$(sudo find "$data" -mindepth 1)" ''; }
+in_database() { sql 'SELECT rustdesk_id, uuid FROM devices'; }
+all_imported() { is "$(in_database | LC_ALL=C sort)" "$(peers expected "$backup/files" | LC_ALL=C sort)"; }
+none_imported() { is "$(sql 'SELECT count(*) FROM devices')" 0; }
+# No key, no proof, no group, no policy, and one record of the import for each device.
+without_trust() {
+    is "$(sql 'SELECT count(*) FROM devices WHERE coalesce(public_key, enrolled_at::text, verified_at::text, device_group_id::text, strategy_id::text) IS NOT NULL')" 0 &&
+        is "$(sql 'SELECT count(*) FROM device_policies')" 0 &&
+        is "$(sql "SELECT count(*) FROM audit_events WHERE action = 'device.import'")" "$(sql 'SELECT count(*) FROM devices')" &&
+        is "$(service devices | cut -d' ' -f2- | sort -u)" 'root False False None'
+}
+running() { compose ps --services --status running | sort | paste -sd ' ' -; }
+new_server_has_all() {
+    is "$(peers rows "$data")" "$old_rows" && is "$(public_key "$data")" "$old_key" &&
+        [[ $(compose logs --no-log-prefix hbbs) == *"Key: $old_key"* ]] && is "$(running)" 'database hbbr hbbs management'
+}
+servers_stand_still() { is "$(running)" 'database management'; }
+nothing_left() {
+    is "$(sudo find "$site" "$backups" -name '*.partial' -o -name '.oss-*' ! -name '.oss-migration.lock' -o -name '.rustdesk-backup.*')" '' &&
+        is "$(docker ps --all --quiet --filter label=org.proteodesk.rehearsal)" ''
+}
+
+echo '--- build'
+build_management
+docker network create "$PROJECT" >/dev/null
+install_site "$STOCK" "$PROJECT"
+service user ada
+
+echo '--- the old server'
+mkdir "$old" "$backups"
+sudo chown root:root "$old" "$backups"
+old_server "$OLD-hbbs" hbbs -r hbbr:21117 -k _
+old_server "$OLD-hbbr" hbbr -k _
+docker start "$OLD-hbbs" >/dev/null
+until_logged "$OLD-hbbs" 'Listening on tcp/udp'
+docker stop "$OLD-hbbs" >/dev/null
+peers fill "$old" "$DEVICES"
+check 'the last devices are only in the write-ahead log' sudo test -s "$old/db_v2.sqlite3-wal"
+sudo tee "$old/notes.txt" >/dev/null <<<synthetic
+docker start "$OLD-hbbs" "$OLD-hbbr" >/dev/null
+until_logged "$OLD-hbbr" 'Listening on tcp'
+sleep 5 # hbbs opens its database right after the start.
+old_key=$(public_key "$old")
+private_key=$(sudo cat "$old/id_ed25519")
+
+echo '--- inventory'
+old_files=$(fingerprint "$old")
+check 'the inventory of a running server passes' inventory "${from_old[@]}"
+for text in 'version: 1.1.16' "public key: $old_key" "devices: $DEVICES" 'hbbs:relay-servers=hbbr' 'hbbs:key=required' 'hbbr:port=21117' \
+    'cannot use: 1.' 'column note of 1 devices' "column info of $DEVICES devices" 'other file: notes.txt' 'running: hbb'; do
+    check "it says: $text" says "$text"
+done
+check 'it changes nothing' old_unchanged
+broken 'it says another number of devices' says 'devices: 0'
+check 'a private key among the options is accepted' inventory --source "$old" --hbbs-options "-r hbbr -k $private_key" --hbbr-options "--key=$private_key"
+check 'it counts as a required key' says 'hbbs:key=required'
+hidden() { ! grep -qF -- "${private_key:0:20}" "$work/scripts.log"; }
+check 'no output has the private key' hidden
+check 'another key among the options stands against a move' refused 'name another key' inventory --source "$old" --hbbs-options "-k $(openssl rand -base64 32)"
+check 'the folder must have a server' refused 'has no files of a server' inventory --source "$site"
+check 'a container of another folder is refused' refused 'does not use' inventory --source "$data" --hbbs "$OLD-hbbs"
+check 'no option is needed for a look' inventory --source "$old"
+check 'options that are not known are named' says 'start options of hbbs are not known'
+
+echo '--- rehearsal'
+check 'a rehearsal beside the running server passes' rehearse
+check 'it says how many devices came' says "added=$((DEVICES - 1)) known=0 taken=0 unusable=1"
+check 'it does not import' none_imported
+check 'it puts no file into the installation' site_empty
+check 'it leaves the old server alone' old_unchanged
+check 'it leaves nothing behind' nothing_left
+
+echo '--- refusals'
+check 'no backup of a running server' refused 'a running server uses' new_backup
+docker stop "$OLD-hbbs" >/dev/null
+check 'nor while only hbbr runs' refused 'a running server uses' new_backup
+docker stop "$OLD-hbbr" >/dev/null
+old_files=$(fingerprint "$old")
+old_rows=$(peers rows "$old")
+check 'every device is there before' is "$(wc -l <<<"$old_rows")" "$DEVICES"
+check 'backup' new_backup
+check 'the backup changes nothing' old_unchanged
+check 'the backup has the same devices' is "$(peers rows "$backup/files")" "$old_rows"
+check 'only root can read the backup' is "$(sudo find "$backup" -perm /077)" ''
+
+sudo cp -a "$old" "$work/old.kept"
+restore_old() { sudo rm -rf "${work:?}/old" && sudo cp -a "$work/old.kept" "$old" && old_files=$(fingerprint "$old"); }
+docker start "$OLD-hbbs" >/dev/null
+check 'no move while the old server runs' refused 'a running server uses' migrate
+docker stop "$OLD-hbbs" >/dev/null
+restore_old
+peers note "$old"
+check 'no move when the old server changed after the backup' refused 'changed after the backup' migrate
+restore_old
+sudo cp -a "$backup" "$work/damaged"
+sudo tee -a "$work/damaged/files/id_ed25519" >/dev/null <<<x
+check 'no move with a damaged backup' refused 'is damaged' migration migrate "${to_site[@]}" --owner root --backup "$work/damaged"
+check 'no move for somebody without the role' refused 'no active global administrator' migration migrate "${to_site[@]}" --owner ada --backup "$backup"
+set_site RELAY relay.example.test
+compose create hbbs hbbr >/dev/null 2>&1
+check 'no move to other start options' refused 'new: hbbs:relay-servers=relay.example.test' migrate
+set_site RELAY hbbr:21117
+compose create hbbs hbbr >/dev/null 2>&1
+sudo tee "$data/id_ed25519" >/dev/null <<<earlier
+check 'no move over an existing key' refused 'already has a key pair' migrate
+check 'the existing key is still there' is "$(sudo cat "$data/id_ed25519")" earlier
+check 'nothing was imported so far' none_imported
+check 'nor changed in the old server' old_unchanged
+
+echo '--- move'
+check 'the move with --replace passes' migrate --replace
+check 'the new server has the key and all devices' new_server_has_all
+check 'all usable devices are imported' all_imported
+check 'without any trust' without_trust
+check 'the old server is unchanged' old_unchanged
+check 'the replaced key is kept' is "$(sudo cat "$site/oss-migration/before/id_ed25519")" earlier
+check 'a second run passes' migrate
+check 'it says that there is nothing to do' says 'already done'
+check 'the new server still has all' new_server_has_all
+compose stop hbbs hbbr >/dev/null 2>&1
+peers drop "$data"
+sudo sed -i 's/^step=done$/step=start/' "$site/oss-migration/state"
+broken 'a device is missing on the new server' new_server_has_all
+check 'the script notices a missing device too' refused '1 devices are missing' migrate
+
+echo '--- way back'
+check 'the way back passes' go_back --start "$OLD-hbbs" --start "$OLD-hbbr"
+check 'the new servers stand still' servers_stand_still
+check 'the earlier key is back in the installation' is "$(sudo cat "$data/id_ed25519")" earlier
+check 'the old server runs' is "$(docker ps --quiet --filter "label=$OLD_LABEL" | wc -l)" 2
+check 'it has all devices' is "$(peers rows "$old")" "$old_rows"
+check 'and its key' is "$(public_key "$old")" "$old_key"
+check 'a second way back changes nothing' go_back
+check 'imported devices stay without trust' without_trust
+docker stop "$OLD-hbbs" "$OLD-hbbr" >/dev/null
+sudo rm "${data:?}/id_ed25519"
+restore_old
+check 'another move after the way back' migrate
+check 'the import knows all devices' says "added=0 known=$((DEVICES - 1))"
+check 'no device is there twice' all_imported
+sudo tee "$old/db_v2.sqlite3" >/dev/null <<<damaged
+check 'a damaged old server is not taken back silently' refused 'are not usable' go_back
+check 'with --replace it gets the files of the backup' go_back --replace
+check 'they are those from before' is "$(peers rows "$old")" "$old_rows"
+restore_old
+check 'the installation is empty again' site_empty
+
+echo '--- links in a folder that the user of the server can write'
+# The scripts as they were without the protection.
+sudo cp -a "$MANAGEMENT/deploy" "$work/unprotected"
+cat >"$work/without.sh" <<'END'
+refuse_links() { :; }
+foreign_parts() { echo 0; }
+put_files() { # folder
+    local name
+    for name in $(present_files "$backup/files"); do
+        cp "$backup/files/$name" "$1/.$name.partial"
+        mv "$1/.$name.partial" "$1/$name"
+    done
+}
+END
+sudo sed -i "/^migrate() {\$/e cat '$work/without.sh'" "$work/unprotected/oss-migrate.sh"
+sudo sed -i "/^open_source\$/e cat '$work/without.sh'" "$work/unprotected/oss-inventory.sh"
+unprotected() { # command...
+    local scripts=$work/unprotected
+    "$@"
+}
+check 'the unprotected scripts are changed' is "$(sudo grep -l '^refuse_links() { :; }' "$work"/unprotected/oss-*.sh | wc -l)" 2
+mkdir "$work/victims"
+victim=$work/victims/victim
+new_victim() { sudo tee "$victim" >/dev/null <<<'belongs to somebody else' && sudo chown 12345:12345 "$victim"; }
+victim_unchanged() { is "$(sudo cat "$victim") $(stat -c %u:%g "$victim")" 'belongs to somebody else 12345:12345'; }
+trap_at() { sudo ln -s "$1" "$2"; }
+new_victim
+for name in id_ed25519 db_v2.sqlite3; do
+    trap_at "$victim" "$data/$name"
+    check "a link at $name of the installation is refused" refused 'is a link' migrate --replace
+    check 'its target is unchanged' victim_unchanged
+    sudo rm "${data:?}/${name:?}"
+done
+trap_at "$victim" "$data/id_ed25519"
+broken 'a link at a final path is refused' unprotected refused 'is a link' migrate --replace
+check 'the unprotected way back passes' unprotected go_back
+sudo rm "${data:?}/id_ed25519"
+trap_at "$victim" "$data/.id_ed25519.partial"
+unprotected migrate || true
+broken 'the target of a link at a partial file is unchanged' victim_unchanged
+check 'the unprotected way back passes' unprotected go_back
+new_victim
+trap_at "$victim" "$data/.id_ed25519.partial"
+check 'a link at that name does not matter' migrate
+check 'its target is unchanged' victim_unchanged
+check 'the way back passes' go_back
+sudo rm "${data:?}/.id_ed25519.partial"
+trap_at "$work/victims" "$data/.oss-new.000000"
+check 'a link at the folder of the new files is refused' refused 'is not from this program' migrate
+check 'the folder behind it is unchanged' victim_unchanged
+sudo rm "${data:?}/.oss-new.000000"
+sudo mkdir "$data/.oss-new.000000"
+sudo chown 12345:12345 "$data/.oss-new.000000"
+check 'so is a folder of somebody else' refused 'is not from this program' migrate
+sudo rmdir "$data/.oss-new.000000"
+check 'the move goes on without the traps' migrate
+check 'the new server has all' new_server_has_all
+check 'the way back passes' go_back
+sudo mv "$old/id_ed25519.pub" "$work/victims/key.pub"
+trap_at "$work/victims/key.pub" "$old/id_ed25519.pub"
+check 'a link in the old server is refused by the inventory' refused 'is a link' inventory "${from_old[@]}"
+check 'by the backup' refused 'is a link' new_backup
+check 'and by the move' refused 'is a link' migrate
+broken 'a link in the old server is refused' unprotected refused 'is a link' inventory "${from_old[@]}"
+restore_old
+sudo chmod 777 "$backups"
+check 'a backup folder that is open to others is refused' refused 'other users can write' new_backup
+sudo chmod 755 "$backups"
+
+echo '--- databases that no server made'
+for part in view trigger; do
+    sudo cp -a "$old" "$work/with-$part"
+    peers "$part" "$work/with-$part"
+    check "a database with a $part is refused by the inventory" refused 'has views, triggers or tables' inventory --source "$work/with-$part"
+    check 'and by the backup' refused 'has views, triggers or tables' migration backup --source "$work/with-$part" --to "$backups"
+    broken "a database with a $part is refused" unprotected refused 'has views, triggers or tables' inventory --source "$work/with-$part"
+done
+mkdir "$work/bin"
+cat >"$work/bin/sqlite3" <<'END'
+#!/bin/sh
+[ "$1" != -safe ] || { echo 'sqlite3: Error: unknown option: -safe' >&2; exit 1; }
+exec /usr/bin/sqlite3 "$@"
+END
+chmod +x "$work/bin/sqlite3"
+check 'an sqlite3 without a safe mode is refused' refused 'Version 3.37 or later is needed' run_script env "PATH=$work/bin:/usr/bin:/bin" "$scripts/oss-inventory.sh" --source "$old"
+check 'nothing changed in the old server' old_unchanged
+check 'nor in the installation' site_empty
+
+echo '--- interruptions'
+interrupted() { # command...: kills it before change number $at and says in $killed whether it got that far
+    local code=0
+    echo 0 >"$work/changes"
+    sudo env "BASH_ENV=$FILES/interrupt.sh" "CHANGE_COUNTER=$work/changes" "KILL_AT=$at" "$MANAGEMENT/deploy/oss-migrate.sh" "$@" 2>&1 | cat >"$work/last" || code=$?
+    case $code in
+        0) killed='' ;;
+        137) killed=yes ;;
+        *) echo "FAIL exit code $code instead of an interruption before change $at" && exit 1 ;;
+    esac
+}
+at=0 killed=yes
+while [ -n "$killed" ]; do
+    at=$((at + 1))
+    interrupted backup "${from_old[@]}" --to "$backups"
+done
+check "a backup was interrupted before each of its $((at - 1)) changes" [ "$at" -gt 5 ]
+check 'a new one passes' new_backup
+check 'and leaves nothing behind' nothing_left
+at=0 killed=yes
+while [ -n "$killed" ]; do
+    at=$((at + 1))
+    interrupted rehearse "${from_old[@]}" --installation "$site" --owner root
+done
+check "a rehearsal was interrupted before each of its $((at - 1)) changes" [ "$at" -gt 5 ]
+check 'the last one leaves nothing behind' nothing_left
+check 'also not in the installation' site_empty
+
+moved_well() { migration migrate "${to_site[@]}" --owner root --backup "$backup" && new_server_has_all && old_unchanged && all_imported && without_trust; }
+back_well() { migration back "${to_site[@]}" --backup "$backup" && servers_stand_still && site_empty && old_unchanged; }
+at=0 moves=yes ways=yes
+while [ -n "$moves$ways" ]; do
+    at=$((at + 1))
+    killed=''
+    [ -z "$moves" ] || interrupted migrate "${to_site[@]}" --owner root --backup "$backup"
+    moves=$killed step=$(sudo sed -n 's/^step=//p' "$site/oss-migration/state" 2>/dev/null || true)
+    if ! moved_well; then echo "FAIL the second run of a move that ended before change $at" && exit 1; fi
+    killed=''
+    [ -z "$ways" ] || interrupted back "${to_site[@]}" --backup "$backup"
+    ways=$killed
+    if ! back_well; then echo "FAIL the second run of a way back that ended before change $at" && exit 1; fi
+    echo "  change $at: move interrupted: ${moves:-no} (step ${step:-none}), way back interrupted: ${ways:-no}"
+done
+check "a move and a way back were interrupted before each of up to $((at - 1)) changes" [ "$at" -gt 20 ]
+check 'no output had the private key' hidden
+echo 'All checks passed.'
