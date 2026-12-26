@@ -27,6 +27,11 @@ def click(*positions: str) -> None:
         sh(CONTROLLER, f"xdotool mousemove {position} click 1; sleep 1")
 
 
+def local_files() -> str:
+    """What the file list of the controller looks like now."""
+    return sh(CONTROLLER, "import -window root -crop 440x60+25+280 rgb:- | md5sum")
+
+
 def main() -> int:
     console = Console(os.environ["API_URL"])
     target = rustdesk(TARGET, "--get-id")[1]
@@ -119,7 +124,10 @@ def main() -> int:
     print("# interrupted transfer", flush=True)
     sh(CONTROLLER, "rm -f /root/*; head -c 3000000000 /dev/zero > /root/big.bin")
     picture("large-before")
+    before = local_files()
     click("448 180")
+    # The first row is another file until the new list is there.
+    check("the controller lists its files anew", wait(lambda: local_files() != before), "")
     picture("large-listed")
     click(LOCAL_FILE)
     picture("large-selected")
