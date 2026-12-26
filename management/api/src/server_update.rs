@@ -332,8 +332,9 @@ impl<I: Installation> Helper<I> {
             return Ok(run);
         }
         // An old backup would bring back accounts and rights that were taken away since then.
-        let is_old = run.ended_at.is_some_and(|end| OffsetDateTime::now_utc() - end > RECOVERABLE_FOR);
-        if run.outcome == Some(Outcome::Installed) && is_old {
+        // A server that does not run has no newer ones.
+        let is_old = OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR;
+        if is_old && self.installation.check_health().await.is_ok() {
             return Err(TOO_OLD);
         }
         (run.step, run.outcome, run.ended_at, run.recovered_by) = (Step::GoBack, None, None, by);

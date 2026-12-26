@@ -348,23 +348,27 @@ async fn an_old_backup_does_not_come_back() {
     assert_eq!(host.ended().await["by"], "root");
     host.server.calls();
     let file = host.folder.path().join("history.json");
-    let ended = |ago: Duration, outcome: &str| {
+    let started = |ago: Duration, outcome: &str| {
         let mut history: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        let end = time::OffsetDateTime::now_utc() - ago;
-        history[0]["ended_at"] = json!(end.format(&time::format_description::well_known::Rfc3339).unwrap());
+        let start = time::OffsetDateTime::now_utc() - ago;
+        history[0]["started_at"] = json!(start.format(&time::format_description::well_known::Rfc3339).unwrap());
         history[0]["outcome"] = json!(outcome);
         std::fs::write(&file, history.to_string()).unwrap();
     };
     let (hour, recover) = (Duration::from_secs(3600), json!({ "request": "recover", "id": id }));
-    ended(25 * hour, "installed");
     let refused = json!({ "refused": "The update is too old to go back from" });
-    assert_eq!(host.ask(recover.clone()).await, refused);
-    assert_eq!(host.server.calls(), [""; 0]);
-    // A server that does not work has nothing to lose.
-    ended(25 * hour, "not_recovered");
-    host.ask(recover.clone()).await;
-    assert_eq!(host.ended().await["outcome"], "recovered");
-    ended(23 * hour, "installed");
+    // Somebody can have repaired the server after going back failed, so what counts is that it runs.
+    for outcome in ["installed", "not_recovered"] {
+        started(25 * hour, outcome);
+        assert_eq!(host.ask(recover.clone()).await, refused, "{outcome}");
+        assert_eq!(host.server.calls(), ["check_health"], "{outcome}");
+    }
+    host.server.breaks(&["check_health"]);
+    let run = host.ask(recover.clone()).await;
+    assert_eq!((&run["run"]["step"], &run["run"]["outcome"]), (&json!("go_back"), &Value::Null));
+    assert_eq!(host.ended().await["outcome"], "not_recovered");
+    host.server.breaks(&[]);
+    started(23 * hour, "installed");
     host.ask(recover).await;
     assert_eq!(host.ended().await["outcome"], "recovered");
 }

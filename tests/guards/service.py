@@ -624,8 +624,8 @@ HELPER_MUTANTS = {
     "helper service: orders without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, event).await?;', 'let _ = event.changes;'),
     "helper service: refusals without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, refused).await?;', 'let _ = refused;'),
     "helper service: approval by the service": ("server_updates.rs", '"accept_lasting_changes": accepted, "by"', '"accept_lasting_changes": true, "by"'),
-    "helper: old backups": ("server_update.rs", "if run.outcome == Some(Outcome::Installed) && is_old {", "if false {"),
-    "helper: a broken server can always go back": ("server_update.rs", "if run.outcome == Some(Outcome::Installed) && is_old {", "if is_old {"),
+    "helper: old backups": ("server_update.rs", "if is_old && self.installation.check_health().await.is_ok() {", "if false {"),
+    "helper: a broken server can always go back": ("server_update.rs", "if is_old && self.installation.check_health().await.is_ok() {", "if is_old {"),
 }
 MUTANTS |= HELPER_MUTANTS
 

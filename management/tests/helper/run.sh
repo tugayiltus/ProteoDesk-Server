@@ -80,6 +80,10 @@ CREATE TABLE _sqlx_migrations (version bigint, success boolean);
 INSERT INTO _sqlx_migrations VALUES (1, true);
 CREATE TABLE notes (text text);
 CREATE TABLE sessions (name text);
+CREATE TABLE sign_in_steps (name text);
+CREATE TABLE sign_in_flows (name text);
+CREATE TABLE one_time_codes (name text);
+CREATE TABLE api_tokens (id uuid PRIMARY KEY, name text, revoked_at timestamptz);
 SQL
 cat >"$folder/images.env" <<SETTINGS
 PROTEODESK_HBBS_IMAGE=$registry/proteodesk-hbbs@$old
@@ -89,7 +93,8 @@ SETTINGS
 cp "$folder/images.env" "$work/before.env"
 compose up --detach --wait
 sql "INSERT INTO notes VALUES ('before')"
-sql "INSERT INTO sessions VALUES ('ended later')"
+for table in sessions sign_in_steps sign_in_flows one_time_codes; do sql "INSERT INTO $table VALUES ('ended later')"; done
+sql "INSERT INTO api_tokens VALUES (gen_random_uuid(), 'kept'), (gen_random_uuid(), 'also kept'), (gen_random_uuid(), 'revoked later')"
 hbbs=$(compose ps -q hbbs)
 
 open_folder_is_refused() {
@@ -130,13 +135,18 @@ check 'good release: the database has the change' is "$(migration)" 2
 check 'good release: the data is there' is "$(sql 'SELECT content FROM notes')" before
 check 'good release: the other part was not touched' is "$(compose ps -q hbbs)" "$hbbs"
 
+sql "UPDATE api_tokens SET revoked_at = now() WHERE name = 'revoked later'"
 update=$(jq -r .status.run.id "$work/status")
 ask recover "$update" >/dev/null
 check 'going back: done' is "$(outcome)" recovered
 check 'going back: the old image runs' is "$(running management)" "$image@$old"
 check 'going back: the change of the database is undone' is "$(migration)" 1
 check 'going back: the data is there' is "$(sql 'SELECT text FROM notes')" before
-check 'going back: old sessions stay closed' is "$(sql 'SELECT count(*) FROM sessions')" 0
+for table in sessions sign_in_steps sign_in_flows one_time_codes; do
+    check "going back: nothing old in $table" is "$(sql "SELECT count(*) FROM $table")" 0
+done
+check 'going back: a revoked token stays revoked' is \
+    "$(sql "SELECT string_agg(name, ',' ORDER BY name) FROM api_tokens WHERE revoked_at IS NULL")" 'also kept,kept'
 
 ask apply 1.5.5 >/dev/null
 until [ "$(ask status | jq -r .status.run.step)" = replace ]; do sleep 0.1; done
