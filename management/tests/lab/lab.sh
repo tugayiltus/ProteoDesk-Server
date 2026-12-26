@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Manage the disposable laboratory. Usage: lab.sh up | built | logs <folder> | down | ps
-# built: puts the client from build-client.sh on the target. Run after up.
+# Manage the disposable laboratory. Usage: lab.sh up | built [client | client-previous] | logs <folder> | down | ps
+# built: puts a client from build-client.sh on the target. Run after up.
 # logs: copies the logs of all containers and of both clients to the folder.
 set -euo pipefail
 LAB="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +19,9 @@ case "${1:-}" in
     compose up -d --no-build
     ;;
   built)
-    docker build -q -t proteodesk-lab-client-built -f "$LAB/client-built.Dockerfile" "$LAB/target/client"
+    built="$LAB/target/${2:-client}"
+    docker build -q -t proteodesk-lab-client-built -f "$LAB/client-built.Dockerfile" "$built"
+    echo "the target gets the client $(cat "$built/commit")"
     compose -f "$LAB/built.yaml" up -d --no-build target
     ;;
   logs)
@@ -31,5 +33,5 @@ case "${1:-}" in
     ;;
   down) compose down --volumes --remove-orphans ;;
   ps) compose ps -a --format '{{.Service}} {{.State}} {{.Status}}' ;;
-  *) echo "usage: lab.sh up | built | logs <folder> | down | ps" >&2; exit 64 ;;
+  *) echo "usage: lab.sh up | built [client | client-previous] | logs <folder> | down | ps" >&2; exit 64 ;;
 esac

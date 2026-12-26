@@ -1,20 +1,32 @@
 #!/usr/bin/env bash
-# Build the Rust part of the ProteoDesk client for the laboratory: target/client/rustdesk. The source is mounted read-only.
+# Build the Rust part of the ProteoDesk client for the laboratory. The source is mounted read-only.
+# Usage: build-client.sh [client | client-previous]   The program is target/<name>/rustdesk.
 # Stops the build when the computer has less than 10 GB of free disk space.
 # CLIENT_SOURCE names a source folder to build instead of the pinned commit.
 set -euo pipefail
-# The only place that names the client under test.
+# The only place that names the clients under test.
 CLIENT_REPOSITORY=https://github.com/tugayiltus/ProteoDesk
-CLIENT_COMMIT=81dbc5885dc98c1332def586e23c8be3ee4680b2
+CLIENT_COMMIT=bf8dc8d53b9237ec4bfa9078f834af89bfdda1f4
+# There is no release yet. This is the last commit before the client got updates from the management service, as the older
+# server in ../standalone/run.sh is the last one before it offered them. It already has strategies, ID changes and orders.
+PREVIOUS_COMMIT=a0d6b50a709e71664dfb796b16b5e6dd6874d877
+NAME="${1:-client}"
+case "$NAME" in
+  client) ;;
+  client-previous) CLIENT_COMMIT="$PREVIOUS_COMMIT" ;;
+  *) echo "usage: build-client.sh [client | client-previous]" >&2; exit 64 ;;
+esac
 LAB="$(cd "$(dirname "$0")" && pwd)"
-OUT="$LAB/target/client"
+OUT="$LAB/target/$NAME"
 IMAGE=proteodesk-lab-client-build
 MIN_FREE_GB=10
 free_gb() { df -Pk "$LAB" | awk 'END { print int($4 / 1048576) }'; }
 enough_space() { [ "$(free_gb)" -ge "$MIN_FREE_GB" ] || { echo "Less than $MIN_FREE_GB GB of disk space is free" >&2; return 1; }; }
 mkdir -p "$OUT"
 enough_space
-if [ -z "${CLIENT_SOURCE:-}" ]; then
+if [ -n "${CLIENT_SOURCE:-}" ]; then
+  CLIENT_COMMIT="$CLIENT_SOURCE"
+else
   CLIENT_SOURCE="$LAB/target/client-source"
   git init -q "$CLIENT_SOURCE"
   git -C "$CLIENT_SOURCE" fetch -q --depth 1 "$CLIENT_REPOSITORY" "$CLIENT_COMMIT"
@@ -26,7 +38,7 @@ docker build -q -t "$IMAGE" - < "$LAB/client-build.Dockerfile"
 container=$(docker run -d --rm --cpus 3 --memory 3500m \
   -v "$SOURCE:/source:ro" -v "$OUT:/out" \
   -v proteodesk-lab-client-cargo:/usr/local/cargo/registry -v proteodesk-lab-client-cargo-git:/usr/local/cargo/git \
-  -v proteodesk-lab-client-target:/target \
+  -v "proteodesk-lab-$NAME-target:/target" \
   -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS=3 -e CARGO_PROFILE_RELEASE_LTO=off \
   -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 -e CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
   "$IMAGE" sh -euc '
@@ -46,4 +58,5 @@ docker exec "$container" touch /start
 while kill -0 "$waiting" 2>/dev/null; do enough_space; sleep 5; done
 wait "$logs" || true
 [ "$(cat "$LAB/target/client-status")" = 0 ]
-echo "built, $(free_gb) GB of disk space is free"
+echo "$CLIENT_COMMIT" >"$OUT/commit"
+echo "built $CLIENT_COMMIT, $(free_gb) GB of disk space is free"

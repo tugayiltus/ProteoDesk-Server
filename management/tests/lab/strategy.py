@@ -19,6 +19,15 @@ TARGET, CONTROLLER = ([*FILES, "exec", "-T", service] for service in ("target", 
 ADDRESS = "https://api:21115"
 ROOT_CERTIFICATE = "/data/caddy/pki/authorities/local/root.crt"
 PATIENCE = 90
+# The target refuses files while nobody is signed in to its desktop, and a container has no logind to say who is.
+LOGINCTL = """#!/bin/sh
+case "$*" in
+  *State*) echo State=active ;;
+  *Type*) echo Type=x11 ;;
+  show-session*) printf 'State=active\\nSeat=seat0\\nType=x11\\n' ;;
+  *) echo "1 0 root seat0 tty7" ;;
+esac
+"""
 
 
 def option(name: str) -> str:
@@ -49,6 +58,13 @@ def trust_certificate() -> None:
     root = subprocess.run(["docker", "exec", os.environ["LAB_PROXY"], "cat", ROOT_CERTIFICATE], check=True, capture_output=True).stdout
     install = "cat > /usr/local/share/ca-certificates/lab.crt && update-ca-certificates"
     subprocess.run([*TARGET, "sh", "-c", install], input=root, check=True, capture_output=True)
+
+
+def prepare() -> None:
+    """What the built client on the target needs to prove itself and to take files."""
+    trust_certificate()
+    subprocess.run([*TARGET, "sh", "-c", "cat > /usr/bin/loginctl && chmod +x /usr/bin/loginctl"], input=LOGINCTL.encode(), check=True)
+    rustdesk(TARGET, "--option", "api-server", ADDRESS)
 
 
 def distrust_certificate() -> None:

@@ -45,8 +45,13 @@ jobs:
         run: management/tests/lab/build-hbbs.sh
 
   client:
+    name: ${{ matrix.client }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [client, client-previous]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,11 +59,11 @@ jobs:
       - id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: management/tests/lab/target/client
-          # The script names the commit of the client, and the commit fixes its lockfile.
-          key: laboratory-client-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
+          path: management/tests/lab/target/${{ matrix.client }}
+          # The script names the commits of the clients, and the commit fixes the lockfile.
+          key: laboratory-${{ matrix.client }}-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
       - if: steps.cache.outputs.cache-hit != 'true'
-        run: management/tests/lab/build-client.sh
+        run: management/tests/lab/build-client.sh ${{ matrix.client }}
 
   laboratory:
     needs: [hbbs, client]
@@ -90,14 +95,27 @@ jobs:
           - name: admission
             command: ./management.sh python3 admission.py
           - name: strategy
-            built: true
+            built: client
             command: ./management.sh python3 strategy.py
           - name: logs
-            built: true
+            built: client
             command: ./management.sh python3 logs.py
           - name: device-id
-            built: true
+            built: client
             command: ./management.sh python3 device_id.py
+          # Mixed versions. The checks above cover a stock client on the servers of this repository.
+          - name: built-client
+            built: client
+            command: ./management.sh python3 admission.py
+          - name: built-client-stock-servers
+            built: client
+            command: ./cases.sh direct relay restart wrong-password wrong-key offline
+          - name: previous-client
+            built: client-previous
+            command: ./management.sh python3 admission.py owner refused password disabled reconnect together managed upgrade owner refused managed
+          - name: previous-servers
+            built: client
+            command: ./previous-server.sh sh -c 'python3 strategy.py && python3 admission.py owner refused password disabled reconnect together managed'
     env:
       LAB_OUT: ${{ github.workspace }}/management/tests/lab/target/results
       PICTURES: ${{ github.workspace }}/management/tests/lab/target/results
@@ -127,6 +145,14 @@ jobs:
           key: laboratory-client-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
       - if: matrix.built && steps.client.outputs.cache-hit != 'true'
         run: ./build-client.sh
+      - id: previous
+        if: matrix.built == 'client-previous'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/client-previous
+          key: laboratory-client-previous-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
+      - if: matrix.built == 'client-previous' && steps.previous.outputs.cache-hit != 'true'
+        run: ./build-client.sh client-previous
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -137,7 +163,7 @@ jobs:
       - run: mkdir -p "$LAB_OUT"
       - run: ./lab.sh up
       - if: matrix.built
-        run: ./lab.sh built
+        run: ./lab.sh built ${{ matrix.built }}
       - run: ./configure.sh
       - run: (${{ matrix.command }}) 2>&1 | tee "$LAB_OUT/output.log"
       - if: failure()
