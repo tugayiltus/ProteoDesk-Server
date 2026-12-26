@@ -48,12 +48,11 @@ compose_version() {
 
 ports() {
     local port number protocol own user
-    # This server itself may use them already. One line for each port outside, such as "443 8443/tcp".
-    own=$(docker ps --quiet --filter "label=com.docker.compose.project=$PROJECT" | xargs --no-run-if-empty docker inspect --format \
-        '{{range $inside, $outside := .HostConfig.PortBindings}}{{range $outside}}{{println .HostPort $inside}}{{end}}{{end}}')
+    # This server itself may use them already. Docker says it as "8443/tcp":[{"HostIp":"","HostPort":"443"}].
+    own=$(docker ps --quiet --filter "label=com.docker.compose.project=$PROJECT" | xargs --no-run-if-empty docker inspect --format '{{json .HostConfig.PortBindings}}')
     for port in "${PORTS[@]}"; do
         number=${port%/*} protocol=${port#*/}
-        ! grep -qxE "$number [0-9]+/$protocol" <<<"$own" || continue
+        ! grep -qE "/$protocol\":\[\{\"HostIp\":\"[^\"]*\",\"HostPort\":\"$number\"" <<<"$own" || continue
         user=$(ss --no-header --listening --numeric --processes "--$protocol" "sport = :$number")
         [ -z "$user" ] || problem ports "another program uses port $port. Stop it: $user"
     done
