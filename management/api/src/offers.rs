@@ -226,7 +226,7 @@ pub async fn file(folder: Folder, State(pool): State<PgPool>, request: DeviceReq
     Ok(([(CONTENT_TYPE, "application/octet-stream")], Body::from_stream(ReaderStream::new(file))).into_response())
 }
 
-/// How often the device took a package of this release since its last result. The manifest is no package, because a
+/// How often the device took a package of this release since the last decision of an administrator. The manifest is no package, because a
 /// device that waits for the end of a session reads it again and again.
 async fn count_download(pool: &PgPool, device: Uuid, version: &str, name: &str) -> sqlx::Result<i32> {
     // The name can have the hash and a dot in front.
@@ -269,7 +269,8 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
     keep(&pool, device, &policy, &report.version, matches!(report.result, Outcome::Failed), &reason).await
 }
 
-/// Keeps a result that the device reported or that the service saw itself. Both count for a staged rollout.
+/// Keeps a result that the device reported or that the service saw itself. Both count for a staged rollout. A failure
+/// stays until an administrator decides, or a device could give itself another turn with a new report.
 async fn keep(pool: &PgPool, device: Uuid, policy: &Policy, version: &str, failed: bool, reason: &str) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     // The lock lets the reports of a release count one after the other. A device reports only what it was offered.
@@ -284,7 +285,7 @@ async fn keep(pool: &PgPool, device: Uuid, policy: &Policy, version: &str, faile
     let changed = sqlx::query(
         "INSERT INTO update_results (device_id, version, failed, reason) VALUES ($1, $2, $3, $4) \
          ON CONFLICT (device_id, version) DO UPDATE SET failed = $3, reason = $4, at = now() \
-         WHERE (update_results.failed, update_results.reason) IS DISTINCT FROM ($3, $4)",
+         WHERE (update_results.failed, update_results.reason) IS DISTINCT FROM ($3, $4) AND ($3 OR NOT update_results.failed)",
     )
     .bind(device)
     .bind(version)
@@ -295,11 +296,6 @@ async fn keep(pool: &PgPool, device: Uuid, policy: &Policy, version: &str, faile
     if changed.rows_affected() == 0 {
         return Ok(StatusCode::NO_CONTENT);
     }
-    sqlx::query("UPDATE update_offers SET downloads = 0 WHERE device_id = $1 AND version = $2")
-        .bind(device)
-        .bind(version)
-        .execute(&mut *transaction)
-        .await?;
     let target: String = sqlx::query_scalar("UPDATE devices SET started_update = NULLIF(started_update, $2) WHERE id = $1 RETURNING rustdesk_id")
         .bind(device)
         .bind(version)
@@ -387,6 +383,10 @@ pub async fn change(admin: Admin, State(pool): State<PgPool>, Path(version): Pat
             .bind(&version)
             .execute(&mut *transaction)
             .await?;
+        sqlx::query("UPDATE update_offers SET downloads = 0 WHERE version = $1")
+            .bind(&version)
+            .execute(&mut *transaction)
+            .await?;
     }
     let event = Event {
         actor: admin.actor(),
@@ -423,6 +423,11 @@ pub async fn start(admin: Admin, State(pool): State<PgPool>, Path(id): Path<Uuid
         .await?
         .ok_or(ApiError::NotFound)?;
     sqlx::query("DELETE FROM update_results WHERE device_id = $1 AND version = $2 AND failed")
+        .bind(id)
+        .bind(&input.version)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("UPDATE update_offers SET downloads = 0 WHERE device_id = $1 AND version = $2")
         .bind(id)
         .bind(&input.version)
         .execute(&mut *transaction)

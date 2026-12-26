@@ -431,6 +431,17 @@ async fn a_device_that_never_ends_gets_no_more_packages(pool: PgPool) {
     }
     assert_eq!(lab.events("update.failed").await, [failure]);
 
+    // Its own reports do not help either.
+    let report = async |result: &str, reason: &str| {
+        let body = json!({ "version": VERSION, "result": result, "reason": reason }).to_string();
+        lab.send("update-result", &key(1), &body).await.0
+    };
+    for (result, reason) in [("installed", ""), ("failed", "disk full"), ("installed", "")] {
+        assert_eq!(report(result, reason).await, StatusCode::NO_CONTENT);
+        assert_eq!(check().await, "none");
+        assert_eq!(take(&hashed).await, StatusCode::NOT_FOUND);
+    }
+
     // Only an administrator gives it another turn, and that has the same limit.
     let start = format!("/devices/{}/update", lab.device().await["id"].as_str().unwrap());
     assert_eq!(lab.root.post(&start, json!({ "version": VERSION })).await.status, StatusCode::NO_CONTENT);
@@ -438,8 +449,18 @@ async fn a_device_that_never_ends_gets_no_more_packages(pool: PgPool) {
     for _ in 0..LIMIT {
         assert_eq!(take(PACKAGE).await, StatusCode::OK);
     }
+    // A good report does not start the count again.
+    assert_eq!(report("installed", "").await, StatusCode::NO_CONTENT);
     assert_eq!(take(PACKAGE).await, StatusCode::NOT_FOUND);
     assert_eq!(check().await, "none");
+
+    let path = format!("{RELEASES}/{VERSION}");
+    for paused in [true, false] {
+        let answer = lab.root.call(Method::PATCH, &path, json!({ "paused": paused })).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(check().await, "available");
+    assert_eq!(take(PACKAGE).await, StatusCode::OK);
 }
 
 #[sqlx::test]

@@ -320,6 +320,32 @@ async fn a_failed_device_tries_again_only_after_a_decision(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_failed_device_gives_itself_no_new_turn(pool: PgPool) {
+    let lab = Lab::enrolled(&pool).await;
+    release(&pool, "1.5.5", "stable", false).await;
+    set(&lab, "stable", staged(&lab, 10).await).await;
+    assert_eq!(offered(&lab).await, "1.5.5");
+    for (result, reason) in [
+        ("failed", "disk full"),
+        ("installed", ""),
+        ("failed", "network"),
+        ("installed", "at last"),
+        ("installed", ""),
+        ("failed", ""),
+    ] {
+        assert_eq!(report(&lab, "1.5.5", result, reason).await, StatusCode::NO_CONTENT);
+        let state = first_release(&lab).await;
+        assert_eq!((&state["installed"], &state["failed"]), (&json!(0), &json!(1)), "{result} {reason}");
+        assert_eq!(offered(&lab).await, Value::Null, "{result} {reason}");
+    }
+    assert_eq!(lab.events("update.installed").await, [] as [Value; 0]);
+    // Also a device that has the version now stays counted, because only its word says so.
+    assert_eq!(ask(&lab, "1.5.5", MSI).await["updates"], "none");
+    assert_eq!(first_release(&lab).await["failed"], 1);
+    assert_eq!(offered(&lab).await, Value::Null);
+}
+
+#[sqlx::test]
 async fn a_device_that_stays_old_is_no_success(pool: PgPool) {
     let lab = Lab::enrolled(&pool).await;
     release(&pool, "1.5.5", "stable", false).await;
