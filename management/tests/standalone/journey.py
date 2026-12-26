@@ -240,9 +240,6 @@ def main() -> int:
     check("the way out is closed", left != 0, left)
     sh(CONTROLLER, f"getent hosts {ASKED}")
     time.sleep(3)
-    if BUILT:
-        sh(TARGET, "getent hosts proteodesk-proof.example")  # Temporary: shows that the check of the built client can fail.
-        time.sleep(3)
     outbound(upgraded)
     print("failed:", failures or "none")
     return 1 if failures else 0
