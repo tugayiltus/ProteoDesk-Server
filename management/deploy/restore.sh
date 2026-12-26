@@ -8,23 +8,24 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage() {
     cat >&2 <<'END'
-usage: restore.sh --backup FOLDER --installation FOLDER [--sealing-key FILE] [--replace]
+usage: restore.sh --backup FOLDER --installation FOLDER [--sealing-key FILE] [--replace] [--keep-access]
 
   --backup        folder that backup.sh made
   --installation  folder for the restored server, empty or not there yet
   --sealing-key   the key for secrets that belongs to this backup
   --replace       replace an installation that is in use. Its files and its database are kept under another name
+  --keep-access   keep the sessions, API tokens and codes of the backup, also those that were ended or used after it
 END
     exit 2
 }
 
-backup='' installation='' key_file='' replace=''
+backup='' installation='' key_file='' replace='' keep_access=''
 while [ $# -gt 0 ]; do
-    if [ "$1" = --replace ]; then
-        replace=yes
-        shift
-        continue
-    fi
+    case $1 in
+    --replace) replace=yes ;;
+    --keep-access) keep_access=yes ;;
+    *) false ;;
+    esac && { shift; continue; }
     [ $# -ge 2 ] || usage
     case $1 in
     --backup) backup=$2 ;;
@@ -38,11 +39,13 @@ done
 need_root
 umask 077
 
-# What was ended or used up after the backup must not come back. When the replaced database cannot tell which API
-# tokens and recovery codes still work, none of them does. The same as in the update helper (server_update/compose.rs).
+# What was ended or used up after the backup must not come back. Only the replaced database can tell which API tokens
+# and recovery codes still work. Without one ($2 is empty) none of them does.
 END_ACCESS=$(cat <<'END'
 set -e
-present() { psql -Xqc "COPY ($1) TO STDOUT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" || true; }
+# A list that cannot be read ends in a line that is not valid, so nothing is changed.
+present() { [ -z "$KNOWN" ] || psql -Xq -v ON_ERROR_STOP=1 -c "COPY ($1) TO STDOUT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" || echo unreadable; }
+KNOWN=$2
 {
     cat <<'SQL'
 CREATE TEMP TABLE present_tokens (id uuid);
@@ -65,6 +68,88 @@ DELETE FROM recovery_codes WHERE (user_id, code_hash) NOT IN (SELECT user_id, co
 UPDATE api_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND id NOT IN (SELECT id FROM present_tokens);
 SQL
 } | psql -Xq -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$1" -f -
+END
+)
+# Takes over from the replaced database who and what is disabled, and the newer password and second factor. $2 lists
+# the IDs of the keys for secrets that the restored server has. A sealed value of another key cannot be taken over, so
+# this account needs a new password, as does one that moved between a password here and a provider.
+# Prints: accounts disabled, devices disabled, accounts with a newer credential, accounts that need a new password,
+# administrators who could sign in before and after this.
+CARRY_OVER=$(cat <<'END'
+set -e
+present() { psql -Xq -v ON_ERROR_STOP=1 -c "COPY ($1) TO STDOUT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" || echo unreadable; }
+{
+    cat <<'SQL'
+CREATE TEMP TABLE present_users (id uuid PRIMARY KEY, disabled_at timestamptz, absent_since timestamptz, password_hash text,
+    provider_id uuid, subject text, totp_since timestamptz, totp_step bigint, email text);
+CREATE TEMP TABLE present_factors (owner uuid PRIMARY KEY, key_id text, sealed bytea);
+CREATE TEMP TABLE present_devices (id uuid PRIMARY KEY, disabled_at timestamptz);
+COPY present_users FROM STDIN;
+SQL
+    present 'SELECT id, disabled_at, absent_since, password_hash, provider_id, subject, totp_since, totp_step, email FROM users'
+    cat <<'SQL'
+\.
+COPY present_factors FROM STDIN;
+SQL
+    present "SELECT owner, key_id, sealed FROM sealed_secrets WHERE kind = 'totp'"
+    cat <<'SQL'
+\.
+COPY present_devices FROM STDIN;
+SQL
+    present 'SELECT id, disabled_at FROM devices'
+    cat <<'SQL'
+\.
+CREATE TEMP VIEW administrators AS
+    SELECT count(*) AS n FROM users WHERE is_admin AND disabled_at IS NULL AND password_hash IS NOT NULL;
+CREATE TEMP TABLE before AS SELECT n FROM administrators;
+
+CREATE TEMP TABLE gone_users AS
+    SELECT u.id FROM users u LEFT JOIN present_users p USING (id)
+    WHERE u.disabled_at IS NULL AND (p.id IS NULL OR p.disabled_at IS NOT NULL);
+CREATE TEMP TABLE gone_devices AS
+    SELECT d.id FROM devices d LEFT JOIN present_devices p USING (id)
+    WHERE d.disabled_at IS NULL AND (p.id IS NULL OR p.disabled_at IS NOT NULL);
+UPDATE users SET disabled_at = now() WHERE id IN (SELECT id FROM gone_users);
+UPDATE devices SET disabled_at = now() WHERE id IN (SELECT id FROM gone_devices);
+UPDATE users u SET absent_since = p.absent_since FROM present_users p WHERE p.id = u.id AND u.absent_since IS NULL;
+
+CREATE TEMP TABLE changed AS
+    SELECT id, password, app, email, moved OR password AND new_hash IS NULL OR app AND new_app AND NOT known_key AS reset FROM (
+        SELECT u.id,
+            (u.provider_id, u.subject) IS DISTINCT FROM (p.provider_id, p.subject) AS moved,
+            u.password_hash IS DISTINCT FROM p.password_hash AS password,
+            u.totp_since IS DISTINCT FROM p.totp_since AS app,
+            u.email IS DISTINCT FROM p.email AS email,
+            p.password_hash AS new_hash,
+            p.totp_since IS NOT NULL AS new_app,
+            coalesce(f.key_id = ANY (string_to_array(:'keys', ' ')), false) AS known_key
+        FROM users u JOIN present_users p USING (id) LEFT JOIN present_factors f ON f.owner = u.id
+    ) AS compared
+    WHERE moved OR password OR app OR email;
+UPDATE users SET password_hash = NULL, provider_id = NULL, subject = NULL, absent_since = NULL
+    WHERE id IN (SELECT id FROM changed WHERE reset);
+UPDATE users u SET password_hash = p.password_hash
+    FROM present_users p JOIN changed c USING (id) WHERE u.id = p.id AND c.password AND NOT c.reset;
+UPDATE users u SET totp_since = p.totp_since, totp_step = p.totp_step
+    FROM present_users p JOIN changed c USING (id) WHERE u.id = p.id AND c.app AND NOT c.reset;
+DELETE FROM sealed_secrets WHERE kind IN ('totp', 'totp-new') AND owner IN (SELECT id FROM changed WHERE app AND NOT reset);
+INSERT INTO sealed_secrets (kind, owner, key_id, sealed)
+    SELECT 'totp', f.owner, f.key_id, f.sealed FROM present_factors f
+    JOIN changed c ON c.id = f.owner JOIN present_users p ON p.id = f.owner
+    WHERE c.app AND NOT c.reset AND p.totp_since IS NOT NULL;
+-- First none, because two accounts can have changed places.
+UPDATE users SET email = NULL WHERE id IN (SELECT id FROM changed WHERE email);
+UPDATE users u SET email = p.email FROM present_users p JOIN changed c USING (id) WHERE u.id = p.id AND c.email;
+
+CREATE TEMP TABLE concerned AS SELECT id FROM changed UNION SELECT id FROM gone_users;
+DELETE FROM sessions WHERE user_id IN (SELECT id FROM concerned);
+DELETE FROM sign_in_steps WHERE user_id IN (SELECT id FROM concerned);
+DELETE FROM one_time_codes WHERE user_id IN (SELECT id FROM concerned);
+DELETE FROM recovery_codes WHERE user_id IN (SELECT id FROM changed WHERE app OR reset);
+SELECT (SELECT count(*) FROM gone_users), (SELECT count(*) FROM gone_devices), (SELECT count(*) FROM changed WHERE NOT reset),
+    (SELECT count(*) FROM changed WHERE reset), (SELECT n FROM before), (SELECT n FROM administrators);
+SQL
+} | psql -XAtq -F ' ' -v ON_ERROR_STOP=1 -v keys="$2" --single-transaction -U "$POSTGRES_USER" -d "$1" -f -
 END
 )
 # A volume that was in use has the password from before, and the restored settings have the one of the backup.
@@ -121,7 +206,12 @@ go_back() {
     echo 'The restore did not work. Going back to the state from before.' >&2
     if [ "$state" = installed ]; then
         # Without --replace nothing of this project was there, so its volumes are from this run.
-        if [ -n "$used" ]; then compose down >&2 || true; else compose down --volumes >&2 || true; fi
+        if [ -n "$used" ]; then
+            in_database "$DROP" "$restored" </dev/null >&2 || true
+            compose down >&2 || true
+        else
+            compose down --volumes >&2 || true
+        fi
         for name in "${PARTS[@]}"; do rm -rf "${installation:?}/${name:?}"; done
         [ -n "$used" ] || rmdir "$installation" 2>/dev/null || true
     fi
@@ -192,17 +282,36 @@ for _ in $(seq "$DATABASE_WITHIN_SECONDS"); do
     sleep 1
 done
 [ -n "$ready" ] || fail 'the database does not start'
-if [ -z "$used" ]; then
-    tables=$(in_database "$TABLES" </dev/null)
-    [ "$tables" = 0 ] || fail 'the database already has tables. To replace what is there, add --replace'
-fi
+# Only a replaced database knows what was ended after the backup.
+known=''
+tables=$(in_database "$TABLES" </dev/null)
+[ "$tables" = 0 ] || known=yes
+[ -z "$known" ] || [ -n "$used" ] || fail 'the database already has tables. To replace what is there, add --replace'
 in_database "$LOAD" "$restored" <"$backup/database.dump" >&2
 in_database "$ROW_COUNTS" "$restored" </dev/null | cmp - "$backup/row-counts" >&2 || fail 'the database does not have the rows that the backup lists'
-[ -z "$used" ] || in_database "$END_ACCESS" "$restored" </dev/null >&2
+if [ -n "$known" ]; then
+    carried=$(in_database "$CARRY_OVER" "$restored" "${keys[*]}" </dev/null) ||
+        fail 'cannot take over from the replaced database which accounts and devices are disabled. Restore into an empty environment instead'
+    read -r users devices newer reset admins_before admins_after <<<"$carried"
+    if [ "$admins_before" != 0 ] && [ "$admins_after" = 0 ]; then
+        fail 'no administrator could sign in after this restore, because all of them were disabled or need a new password. Enable one in the running server first, or restore into an empty environment'
+    fi
+    echo "Disabled after the backup and disabled again: $users accounts, $devices devices"
+    echo "Accounts that keep their newer password or second factor: $newer"
+    echo "Accounts that need a new password, because the newer one cannot be taken over: $reset"
+fi
+if [ -n "$keep_access" ]; then
+    echo 'warning: sessions, API tokens and codes of the backup work again, also those that were ended or used after it' >&2
+else
+    in_database "$END_ACCESS" "$restored" "$known" </dev/null >&2
+fi
 in_database "$SWAP" "$restored" </dev/null >&2
 state=swapped
-[ -n "$used" ] || in_database "$DROP" proteodesk_replaced </dev/null >&2
+[ -n "$known" ] || in_database "$DROP" proteodesk_replaced </dev/null >&2
+[ -n "$known" ] || echo 'warning: nobody can tell which accounts and devices were disabled after the backup. They are active again when they were active then. Check them now' >&2
 compose up --detach --wait --wait-timeout "$HEALTHY_WITHIN_SECONDS" >&2
 
 echo "Restored: $installation, from the backup of $(of_backup created)"
-[ -z "$used" ] || echo "The files from before are in $former, the database from before is proteodesk_replaced. Delete both when you no longer need them."
+[ -n "$keep_access" ] || echo 'All sessions have ended. API tokens and recovery codes work only if the replaced database still had them.'
+[ -z "$used" ] || echo "The files from before are in $former. Delete them when you no longer need them."
+[ -z "$known" ] || echo 'The database from before is proteodesk_replaced. Delete it when you no longer need it.'

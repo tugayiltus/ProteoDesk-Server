@@ -30,7 +30,11 @@ compose_in() {
 }
 compose() { compose_in "$installation" "$@"; }
 # Runs a script in the container of the database, which knows its own user and name. The input goes to the script.
-in_database() { compose exec -T database sh -c "$1" sh "${2:-}"; }
+in_database() { # script, arguments...
+    local script=$1
+    shift
+    compose exec -T database sh -c "$script" sh "$@"
+}
 
 need_root() {
     [ "$(id -u)" = 0 ] || fail 'run this as root: the files of the server belong to several users'
