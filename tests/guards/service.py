@@ -268,7 +268,11 @@ DISCONNECT_MUTANTS = {
 }
 RELEASE_MUTANTS = {
     "release: revoked key": ("releases.rs", "if root_version(&self.root)? > root_version(&kept)? {", "if root_version(&self.root)? > 0 && kept.len() > 1 {"),
-    "release: old metadata": ("releases.rs", "\n            .datastore(self.folder.join(TRUSTED))", ""),
+    "release: old metadata": ("releases.rs", "copy_folder(&trusted.join(accepted.to_string()), &draft).await?;", "remove(&draft).await?;\n            fs::create_dir(&draft).await.context(\"x\")?;"),
+    "release: interrupted check counts": ("releases.rs", "fs::read(self.folder.join(TRUSTED).join(accepted.to_string()).join(\"root.json\"))", "fs::read(self.folder.join(TRUSTED).join(DRAFT).join(\"root.json\"))"),
+    "release: accepted root is lost": ("releases.rs", """            .await
+            .context("cannot read the accepted root of trust")?;""", """            .await
+            .unwrap_or_else(|_| self.root.clone());"""),
     "release: format": ("releases.rs", "self.format == FORMAT\n            && ", ""),
     "release: product": ("releases.rs", "\n            && self.product == PRODUCT", ""),
     "release: other version inside": ("releases.rs", "\n            && self.version == version", ""),

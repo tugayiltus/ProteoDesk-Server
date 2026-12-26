@@ -304,6 +304,12 @@ async fn a_key_that_was_taken_away_stays_refused(pool: PgPool) {
     desk.publish(Bundle::new(9)).await;
     desk.is_refused(NOT_TRUSTED, "old key").await;
 
+    // A check that was interrupted after a file was deleted does not count.
+    let trusted = desk.folder.path().join("trusted");
+    std::fs::remove_file(trusted.join(".draft/root.json")).unwrap();
+    std::fs::create_dir_all(trusted.join(".finished")).unwrap();
+    desk.is_refused(NOT_TRUSTED, "old key after an interruption").await;
+
     desk.publish(Bundle {
         key: "next",
         root: 2,
@@ -311,6 +317,28 @@ async fn a_key_that_was_taken_away_stays_refused(pool: PgPool) {
     })
     .await;
     assert_eq!(desk.import().await.0, StatusCode::CREATED);
+}
+
+#[sqlx::test]
+async fn without_the_accepted_root_nothing_is_taken(pool: PgPool) {
+    let desk = Desk::new(&pool).await;
+    desk.publish(Bundle {
+        manifest: json!({}),
+        ..Bundle::new(1)
+    })
+    .await;
+    desk.is_refused("The release manifest is not valid", "empty manifest").await;
+    let trusted = desk.folder.path().join("trusted");
+    let accepted: Vec<_> = std::fs::read_dir(&trusted)
+        .unwrap()
+        .map(|folder| folder.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    assert_eq!(accepted, ["1"]);
+    std::fs::remove_file(trusted.join("1/root.json")).unwrap();
+    desk.publish(Bundle::new(2)).await;
+    assert_eq!(desk.import().await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!desk.stored().exists());
 }
 
 #[sqlx::test]

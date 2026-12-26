@@ -36,8 +36,12 @@ const SHA256_DIGITS: usize = 64;
 
 /// Where an administrator puts the bundle, with the folders `metadata` and `targets`.
 const INCOMING: &str = "incoming";
-/// The last metadata that was accepted. The protection against old metadata depends on it.
+/// The last metadata that was accepted. The protection against old metadata depends on it. Each check makes a new
+/// folder with the next number, and the highest number counts.
 const TRUSTED: &str = "trusted";
+/// What the library works on. It deletes files before it writes them again, so an interrupted check must not count.
+const DRAFT: &str = ".draft";
+const FINISHED: &str = ".finished";
 const RELEASES: &str = "releases";
 /// The copy that is being checked, inside the folder of the releases.
 const UNCHECKED: &str = ".unchecked";
@@ -190,14 +194,25 @@ impl Source {
         })
     }
 
+    /// The number of the last accepted metadata, 0 before the first check.
+    async fn accepted(&self) -> anyhow::Result<u64> {
+        let mut last = 0;
+        let mut folders = fs::read_dir(self.folder.join(TRUSTED)).await.context("cannot read the accepted metadata")?;
+        while let Some(folder) = folders.next_entry().await.context("cannot read the accepted metadata")? {
+            last = last.max(folder.file_name().to_str().and_then(|name| name.parse().ok()).unwrap_or(0));
+        }
+        Ok(last)
+    }
+
     /// The newest root of trust. The library keeps the last accepted one but does not read it again. Without it here,
     /// a bundle that leaves out the change of a key could use the key that was taken away.
-    async fn trusted_root(&self) -> anyhow::Result<Vec<u8>> {
-        let kept = match fs::read(self.folder.join(TRUSTED).join("root.json")).await {
-            Ok(kept) => kept,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(self.root.clone()),
-            Err(error) => return Err(error).context("cannot read the accepted root of trust"),
-        };
+    async fn trusted_root(&self, accepted: u64) -> anyhow::Result<Vec<u8>> {
+        if accepted == 0 {
+            return Ok(self.root.clone());
+        }
+        let kept = fs::read(self.folder.join(TRUSTED).join(accepted.to_string()).join("root.json"))
+            .await
+            .context("cannot read the accepted root of trust")?;
         Ok(if root_version(&self.root)? > root_version(&kept)? {
             self.root.clone()
         } else {
@@ -207,13 +222,34 @@ impl Source {
 
     /// The signed content of the bundle, after the checks of signatures, expiry and versions.
     async fn open(&self) -> Result<Repository, Problem> {
-        let root = self.trusted_root().await?;
+        let trusted = self.folder.join(TRUSTED);
+        let accepted = self.accepted().await?;
+        let root = self.trusted_root(accepted).await?;
+        let draft = trusted.join(DRAFT);
+        if accepted == 0 {
+            remove(&draft).await?;
+            fs::create_dir(&draft).await.context("cannot write to the update folder")?;
+        } else {
+            copy_folder(&trusted.join(accepted.to_string()), &draft).await?;
+        }
         let bundle = self.folder.join(INCOMING);
         let url = |name: &str| Url::from_directory_path(bundle.join(name)).map_err(|()| anyhow::anyhow!("the update folder has no valid path"));
         let loader = RepositoryLoader::new(&root, url("metadata")?, url("targets")?)
             .transport(FilesystemTransport)
-            .datastore(self.folder.join(TRUSTED));
-        Ok(loader.load().await?)
+            .datastore(&draft);
+        let opened = loader.load().await.map_err(Problem::from);
+        // A refused bundle can still bring a new root of trust. After a local fault the draft is not complete.
+        if !matches!(opened, Err(Problem::Internal(_))) && fs::try_exists(draft.join("root.json")).await.context("cannot read the update folder")? {
+            let finished = trusted.join(FINISHED);
+            copy_folder(&draft, &finished).await?;
+            fs::rename(finished, trusted.join((accepted + 1).to_string()))
+                .await
+                .context("cannot keep the accepted metadata")?;
+            if accepted > 0 {
+                remove(&trusted.join(accepted.to_string())).await?;
+            }
+        }
+        opened
     }
 
     /// Checks the release in the bundle and copies its files to `folder`. What is checked is the copy.
@@ -283,6 +319,20 @@ pub async fn import(admin: Admin, State(pool): State<PgPool>, source: Folder, In
             Err(ApiError::BadRequest(reason))
         }
     }
+}
+
+/// Copies the files of one folder and waits until they are on the disk.
+async fn copy_folder(from: &Path, to: &Path) -> anyhow::Result<()> {
+    const FAILED: &str = "cannot copy the accepted metadata";
+    remove(to).await?;
+    fs::create_dir(to).await.context(FAILED)?;
+    let mut files = fs::read_dir(from).await.context(FAILED)?;
+    while let Some(file) = files.next_entry().await.context(FAILED)? {
+        let copy = to.join(file.file_name());
+        fs::copy(file.path(), &copy).await.context(FAILED)?;
+        fs::File::open(copy).await.context(FAILED)?.sync_all().await.context(FAILED)?;
+    }
+    Ok(())
 }
 
 async fn remove(folder: &Path) -> anyhow::Result<()> {
