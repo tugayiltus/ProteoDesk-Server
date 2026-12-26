@@ -79,6 +79,7 @@ cat >"$folder/start.sql" <<'SQL'
 CREATE TABLE _sqlx_migrations (version bigint, success boolean);
 INSERT INTO _sqlx_migrations VALUES (1, true);
 CREATE TABLE notes (text text);
+CREATE TABLE sessions (name text);
 SQL
 cat >"$folder/images.env" <<SETTINGS
 PROTEODESK_HBBS_IMAGE=$registry/proteodesk-hbbs@$old
@@ -88,6 +89,7 @@ SETTINGS
 cp "$folder/images.env" "$work/before.env"
 compose up --detach --wait
 sql "INSERT INTO notes VALUES ('before')"
+sql "INSERT INTO sessions VALUES ('ended later')"
 hbbs=$(compose ps -q hbbs)
 
 open_folder_is_refused() {
@@ -134,6 +136,7 @@ check 'going back: done' is "$(outcome)" recovered
 check 'going back: the old image runs' is "$(running management)" "$image@$old"
 check 'going back: the change of the database is undone' is "$(migration)" 1
 check 'going back: the data is there' is "$(sql 'SELECT text FROM notes')" before
+check 'going back: old sessions stay closed' is "$(sql 'SELECT count(*) FROM sessions')" 0
 
 ask apply 1.5.5 >/dev/null
 until [ "$(ask status | jq -r .status.run.step)" = replace ]; do sleep 0.1; done

@@ -84,10 +84,10 @@ pub async fn start(admin: Admin, State(pool): State<PgPool>, helper: Helper, Inp
         version,
         accept_lasting_changes: accepted,
     } = wish;
-    let request = json!({ "request": "apply", "id": Uuid::new_v4(), "version": version, "accept_lasting_changes": accepted });
+    let request = json!({ "request": "apply", "id": Uuid::new_v4(), "version": version, "accept_lasting_changes": accepted, "by": admin.user().username });
     let event = Event {
         actor: admin.actor(),
-        action: "server_update.started",
+        action: "server_update.ordered",
         scope: "updates",
         target: &version,
         changes: json!({ "accept_lasting_changes": accepted }),
@@ -105,20 +105,30 @@ pub struct Way {
 pub async fn recover(admin: Admin, State(pool): State<PgPool>, helper: Helper, Input(way): Input<Way>) -> Result<Json<Value>, ApiError> {
     let event = Event {
         actor: admin.actor(),
-        action: "server_update.recovered",
+        action: "server_update.recovery_ordered",
         scope: "updates",
         target: &way.id.to_string(),
         changes: json!({}),
     };
-    order(&pool, helper, json!({ "request": "recover", "id": way.id }), event).await
+    order(&pool, helper, json!({ "request": "recover", "id": way.id, "by": admin.user().username }), event).await
 }
 
-/// Nothing starts that cannot be recorded, and nothing is recorded that the helper refused.
+/// The order is on record before the helper knows it, so an answer that gets lost hides nothing. The helper keeps the
+/// name as well, because going back can replace the database with these records.
 async fn order(pool: &PgPool, helper: Helper, request: Value, event: Event<'_>) -> Result<Json<Value>, ApiError> {
     let Extension(host) = helper.ok_or(NO_HELPER)?;
-    let mut transaction = pool.begin().await?;
-    audit::record(&mut transaction, event).await?;
-    let run = host.ask(request, "run").await?;
-    transaction.commit().await?;
-    Ok(Json(run))
+    let (actor, target) = (event.actor, event.target);
+    audit::record(&mut *pool.acquire().await?, event).await?;
+    let run = host.ask(request, "run").await;
+    if let Err(ApiError::Refused(reason)) = &run {
+        let refused = Event {
+            actor,
+            action: "server_update.refused",
+            scope: "updates",
+            target,
+            changes: json!({ "reason": reason }),
+        };
+        audit::record(&mut *pool.acquire().await?, refused).await?;
+    }
+    run.map(Json)
 }

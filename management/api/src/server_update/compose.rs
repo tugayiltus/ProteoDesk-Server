@@ -36,6 +36,8 @@ const LOAD: &str = r#"set -e
 dropdb --if-exists -U "$POSTGRES_USER" proteodesk_restored
 createdb -U "$POSTGRES_USER" --template=template0 proteodesk_restored
 pg_restore --exit-on-error -U "$POSTGRES_USER" -d proteodesk_restored"#;
+/// A session that was ended after the backup must not come back.
+const END_SESSIONS: &str = r#"psql -Xq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d proteodesk_restored -c 'DELETE FROM sessions'"#;
 const RESTORED: &str = "proteodesk_restored";
 const DROP: &str = r#"dropdb --if-exists -U "$POSTGRES_USER" proteodesk_restored"#;
 /// The changed database stays under another name until the next time.
@@ -193,6 +195,7 @@ impl Installation for Compose {
     async fn restore(&self, folder: &Path) -> anyhow::Result<()> {
         run(&mut self.compose(&["stop", MANAGEMENT])).await?;
         self.load(folder).await?;
+        run(&mut self.in_database(END_SESSIONS, "")).await?;
         run(&mut self.in_database(SWAP, "")).await?;
         Ok(())
     }

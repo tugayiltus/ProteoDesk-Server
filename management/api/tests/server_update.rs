@@ -327,13 +327,46 @@ async fn an_administrator_can_go_back() {
     host.apply(id).await;
     assert_eq!(host.ended().await["outcome"], "installed");
     host.server.calls();
-    host.ask(json!({ "request": "recover", "id": id })).await;
-    assert_eq!(host.ended().await["outcome"], "recovered");
+    host.ask(json!({ "request": "recover", "id": id, "by": "ada" })).await;
+    let run = host.ended().await;
+    assert_eq!(
+        (&run["outcome"], &run["by"], &run["recovered_by"]),
+        (&json!("recovered"), &Value::Null, &json!("ada"))
+    );
     assert_eq!(host.server.calls(), ["restore", "replace 1.5.4", "check_old_health"]);
     // Once is enough.
     let again = host.ask(json!({ "request": "recover", "id": id })).await;
     assert_eq!(again["run"]["outcome"], "recovered");
     assert_eq!(host.server.calls(), [""; 0]);
+}
+
+#[tokio::test]
+async fn an_old_backup_does_not_come_back() {
+    let host = Host::new().await;
+    let id = Uuid::new_v4();
+    host.ask(json!({ "request": "apply", "id": id, "version": VERSION, "by": "root" })).await;
+    assert_eq!(host.ended().await["by"], "root");
+    host.server.calls();
+    let file = host.folder.path().join("history.json");
+    let ended = |ago: Duration, outcome: &str| {
+        let mut history: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let end = time::OffsetDateTime::now_utc() - ago;
+        history[0]["ended_at"] = json!(end.format(&time::format_description::well_known::Rfc3339).unwrap());
+        history[0]["outcome"] = json!(outcome);
+        std::fs::write(&file, history.to_string()).unwrap();
+    };
+    let (hour, recover) = (Duration::from_secs(3600), json!({ "request": "recover", "id": id }));
+    ended(25 * hour, "installed");
+    let refused = json!({ "refused": "The update is too old to go back from" });
+    assert_eq!(host.ask(recover.clone()).await, refused);
+    assert_eq!(host.server.calls(), [""; 0]);
+    // A server that does not work has nothing to lose.
+    ended(25 * hour, "not_recovered");
+    host.ask(recover.clone()).await;
+    assert_eq!(host.ended().await["outcome"], "recovered");
+    ended(23 * hour, "installed");
+    host.ask(recover).await;
+    assert_eq!(host.ended().await["outcome"], "recovered");
 }
 
 #[tokio::test]

@@ -39,6 +39,8 @@ const STEP_BETWEEN: Problem = Problem::Refused("This version needs another versi
 const NO_IMAGES: Problem = Problem::Refused("The release has no images for this server");
 const NOT_RECOVERABLE: Problem = Problem::Refused("The release changes the database in a way that cannot be undone. This needs its own approval");
 const NO_BACKUP: Problem = Problem::Refused("There is no update to go back from");
+const TOO_OLD: Problem = Problem::Refused("The update is too old to go back from");
+const RECOVERABLE_FOR: time::Duration = time::Duration::hours(24);
 const INTERRUPTED: &str = "The update was interrupted";
 
 /// The installed version and the image of each part, as lines for Docker Compose.
@@ -142,6 +144,11 @@ pub struct Run {
     pub step: Step,
     pub outcome: Option<Outcome>,
     pub reason: Option<String>,
+    /// Who started the update, and who went back. Nobody is named for a command on the host.
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub recovered_by: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub started_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -160,9 +167,14 @@ pub enum Request {
         version: String,
         #[serde(default)]
         accept_lasting_changes: bool,
+        /// Who asked, as the service says. It is only written down.
+        #[serde(default)]
+        by: Option<String>,
     },
     Recover {
         id: Uuid,
+        #[serde(default)]
+        by: Option<String>,
     },
     History,
 }
@@ -232,8 +244,9 @@ impl<I: Installation> Helper<I> {
                 id,
                 version,
                 accept_lasting_changes,
-            } => self.apply(id, version, accept_lasting_changes).await.map(Answer::Run),
-            Request::Recover { id } => self.recover(id).await.map(Answer::Run),
+                by,
+            } => self.apply(id, version, accept_lasting_changes, by).await.map(Answer::Run),
+            Request::Recover { id, by } => self.recover(id, by).await.map(Answer::Run),
             Request::History => self.history().await.map(Answer::History).map_err(Problem::from),
         };
         match answer {
@@ -277,7 +290,7 @@ impl<I: Installation> Helper<I> {
     }
 
     /// Checks the release and starts the update. The same request again gives the same update.
-    async fn apply(self: &Arc<Self>, id: Uuid, version: String, accept_lasting_changes: bool) -> Result<Run, Problem> {
+    async fn apply(self: &Arc<Self>, id: Uuid, version: String, accept_lasting_changes: bool, by: Option<String>) -> Result<Run, Problem> {
         if let Some(run) = self.history().await?.into_iter().find(|run| run.id == id) {
             return Ok(run);
         }
@@ -294,6 +307,8 @@ impl<I: Installation> Helper<I> {
             step: Step::CheckSpace,
             outcome: None,
             reason: None,
+            by,
+            recovered_by: None,
             started_at: OffsetDateTime::now_utc(),
             ended_at: None,
         };
@@ -309,14 +324,19 @@ impl<I: Installation> Helper<I> {
     }
 
     /// Goes back to what ran before the last update.
-    async fn recover(self: &Arc<Self>, id: Uuid) -> Result<Run, Problem> {
+    async fn recover(self: &Arc<Self>, id: Uuid, by: Option<String>) -> Result<Run, Problem> {
         let busy = self.start()?;
         let last = self.history().await?.pop();
         let mut run = last.filter(|run| run.id == id && run.outcome != Some(Outcome::Failed)).ok_or(NO_BACKUP)?;
         if run.outcome == Some(Outcome::Recovered) {
             return Ok(run);
         }
-        (run.step, run.outcome, run.ended_at) = (Step::GoBack, None, None);
+        // An old backup would bring back accounts and rights that were taken away since then.
+        let is_old = run.ended_at.is_some_and(|end| OffsetDateTime::now_utc() - end > RECOVERABLE_FOR);
+        if run.outcome == Some(Outcome::Installed) && is_old {
+            return Err(TOO_OLD);
+        }
+        (run.step, run.outcome, run.ended_at, run.recovered_by) = (Step::GoBack, None, None, by);
         self.keep(&run).await?;
         let (helper, started) = (Arc::clone(self), run.clone());
         tokio::spawn(async move {

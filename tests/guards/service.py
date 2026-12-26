@@ -618,12 +618,14 @@ HELPER_MUTANTS = {
     "helper: going back needs a backup": ("server_update.rs", 'run.id == id && run.outcome != Some(Outcome::Failed)', 'run.id == id'),
     "helper: going back once": ("server_update.rs", 'if run.outcome == Some(Outcome::Recovered) {', 'if false {'),
     "helper: the socket is closed for others": ("server_update/socket.rs", 'from_mode(ONLY_OWNER)', 'from_mode(0o666)'),
-    "helper service: refused orders are recorded": ("server_updates.rs", 'let run = host.ask(request, "run").await?;\n    transaction.commit().await?;', 'transaction.commit().await?;\n    let run = host.ask(request, "run").await?;'),
-    "helper service: orders without a record": ("server_updates.rs", "audit::record(&mut transaction, event).await?;", "let _ = event;"),
-    "helper service: approval by the service": ("server_updates.rs", '"accept_lasting_changes": accepted });\n    let event', '"accept_lasting_changes": true });\n    let event'),
     "helper service: status for others": ("server_updates.rs", "pub async fn status(_: Admin, ", "pub async fn status("),
     "helper service: history for others": ("server_updates.rs", "pub async fn history(_: Admin, ", "pub async fn history("),
     "helper service: check for others": ("server_updates.rs", "pub async fn check(_: Admin, ", "pub async fn check("),
+    "helper service: orders without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, event).await?;', 'let _ = event.changes;'),
+    "helper service: refusals without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, refused).await?;', 'let _ = refused;'),
+    "helper service: approval by the service": ("server_updates.rs", '"accept_lasting_changes": accepted, "by"', '"accept_lasting_changes": true, "by"'),
+    "helper: old backups": ("server_update.rs", "if run.outcome == Some(Outcome::Installed) && is_old {", "if false {"),
+    "helper: a broken server can always go back": ("server_update.rs", "if run.outcome == Some(Outcome::Installed) && is_old {", "if is_old {"),
 }
 MUTANTS |= HELPER_MUTANTS
 

@@ -69,7 +69,8 @@ function LastRun({ run, onChange }: { run: ServerRun; onChange: () => unknown })
       {canGoBack && (
         <>
           <p className="text-sm text-muted-foreground">
-            Going back can lose what was stored since this update, when it changed the database.
+            Going back is possible for 24 hours. When the update changed the database, everything stored since then is
+            lost, also changes to accounts and rights, and everybody has to sign in again.
           </p>
           <Button variant="outline" className="justify-self-start" disabled={isPending} onClick={() => mutate(run.id)}>
             Go back to the version from before

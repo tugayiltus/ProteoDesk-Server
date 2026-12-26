@@ -19,7 +19,7 @@ const HISTORY: &str = "/updates/server/history";
 const RECOVER: &str = "/updates/server/recover";
 const ID: &str = "7b0f1a52-6a52-4c39-9d0e-0d2f3a1f5c11";
 
-/// Gives always the same answer and keeps the requests.
+/// Gives always the same answer, or none, and keeps the requests.
 struct Stand {
     root: Console,
     folder: TempDir,
@@ -39,8 +39,10 @@ impl Stand {
                 let (mut stream, mut text) = (stream.unwrap(), String::new());
                 stream.read_to_string(&mut text).unwrap();
                 takes.lock().unwrap().push(serde_json::from_str(&text).unwrap());
-                let answer = gives.lock().unwrap().to_string();
-                stream.write_all(answer.as_bytes()).unwrap();
+                let answer = gives.lock().unwrap().clone();
+                if !answer.is_null() {
+                    stream.write_all(answer.to_string().as_bytes()).unwrap();
+                }
             }
         });
         let mut root = admin(pool).await;
@@ -88,7 +90,7 @@ async fn an_administrator_updates_the_server_and_goes_back(pool: PgPool) {
     let started = stand.root.post(SERVER, json!({ "version": "1.5.5" })).await;
     assert_eq!((started.status, &started.body["id"]), (StatusCode::OK, &json!(ID)));
     let event = stand.last_event().await;
-    assert_eq!((&event["action"], &event["target"]), (&json!("server_update.started"), &json!("1.5.5")));
+    assert_eq!((&event["action"], &event["target"]), (&json!("server_update.ordered"), &json!("1.5.5")));
     stand.root.post(SERVER, json!({ "version": "1.5.5", "accept_lasting_changes": true })).await;
     let [first, second] = stand.requests().try_into().unwrap();
     assert_eq!((&first["request"], &first["version"]), (&json!("apply"), &json!("1.5.5")));
@@ -98,24 +100,34 @@ async fn an_administrator_updates_the_server_and_goes_back(pool: PgPool) {
         (&json!(false), &json!(true))
     );
     assert_ne!(first["id"], second["id"]);
+    assert_eq!(first["by"], "root");
 
     assert_eq!(stand.root.post(RECOVER, json!({ "id": ID })).await.status, StatusCode::OK);
-    assert_eq!(stand.requests(), [json!({ "request": "recover", "id": ID })]);
+    assert_eq!(stand.requests(), [json!({ "request": "recover", "id": ID, "by": "root" })]);
     let event = stand.last_event().await;
-    assert_eq!((&event["action"], &event["target"]), (&json!("server_update.recovered"), &json!(ID)));
+    assert_eq!((&event["action"], &event["target"]), (&json!("server_update.recovery_ordered"), &json!(ID)));
 }
 
 #[sqlx::test]
-async fn a_refused_order_has_a_reason_and_no_record(pool: PgPool) {
+async fn every_order_is_on_record_also_without_an_answer(pool: PgPool) {
     let stand = Stand::new(&pool).await;
-    let before = stand.last_event().await;
     stand.answers(json!({ "refused": "Another update is running" }));
     for (path, body) in [(SERVER, json!({ "version": "1.5.5" })), (RECOVER, json!({ "id": ID }))] {
         let refused = stand.root.post(path, body).await;
         let expected = (StatusCode::CONFLICT, json!({ "error": "Another update is running" }));
         assert_eq!((refused.status, refused.body), expected);
+        let event = stand.last_event().await;
+        assert_eq!(
+            (&event["action"], &event["changes"]["reason"]),
+            (&json!("server_update.refused"), &json!("Another update is running"))
+        );
     }
-    assert_eq!(stand.last_event().await, before);
+    // The helper can have started the update although nobody hears of it.
+    stand.answers(Value::Null);
+    let silent = stand.root.post(SERVER, json!({ "version": "1.5.6" })).await;
+    assert_eq!(silent.status, StatusCode::SERVICE_UNAVAILABLE);
+    let event = stand.last_event().await;
+    assert_eq!((&event["action"], &event["target"]), (&json!("server_update.ordered"), &json!("1.5.6")));
 
     stand.requests();
     let command = json!({ "version": "1.5.5", "command": "id" });
