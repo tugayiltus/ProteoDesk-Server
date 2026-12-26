@@ -8,24 +8,26 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage() {
     cat >&2 <<END
-usage: setup.sh --address NAME --certificate FILE --certificate-key FILE [--installation FOLDER] [--images FILE]
+usage: setup.sh --address NAME --certificate FILE --certificate-key FILE [--proxy-port PORT] [--installation FOLDER] [--images FILE]
 
-  --address          name under which browsers and devices reach this server, in lower case, without https://
-  --certificate      certificate for this name with its intermediate certificates, as PEM
+  --address          name or IPv4 address under which browsers and devices reach this server, in lower case, without https://
+  --certificate      certificate for this address with its intermediate certificates, as PEM
   --certificate-key  private key of the certificate, as PEM without a password
+  --proxy-port       only behind a proxy on this computer that has port 443: the port of 127.0.0.1 where it finds the console
   --installation     folder of the server, $DEFAULT_INSTALLATION if not given
   --images           names of the images, the file of build-images.sh if not given
 END
     exit 2
 }
 
-address='' certificate='' certificate_key='' installation=$DEFAULT_INSTALLATION images=$here/target/images.env
+address='' certificate='' certificate_key='' proxy_port='' installation=$DEFAULT_INSTALLATION images=$here/target/images.env
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || usage
     case $1 in
     --address) address=$2 ;;
     --certificate) certificate=$2 ;;
     --certificate-key) certificate_key=$2 ;;
+    --proxy-port) proxy_port=$2 ;;
     --installation) installation=$2 ;;
     --images) images=$2 ;;
     *) usage ;;
@@ -34,6 +36,9 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$address" ] && [ -n "$certificate" ] && [ -n "$certificate_key" ] || usage
 [[ $address =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || fail "$address is not a name in lower case without https://, port and path"
+if [ -n "$proxy_port" ]; then
+    [[ $proxy_port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$proxy_port" -le 65535 ] || fail "$proxy_port is not a port"
+fi
 need_root
 umask 077
 installation=$(realpath -m "$installation")
@@ -45,6 +50,8 @@ if [ -e "$installation/.env" ]; then
     done
     known=$(setting PROTEODESK_ADDRESS "$installation/.env")
     [ "$known" = "$address" ] || fail "$installation is set up for the address $known. Nothing was changed"
+    known=$(setting PROTEODESK_PROXY_PORT "$installation/.env")
+    [ "$known" = "$proxy_port" ] || fail "$installation is set up with the proxy port ${known:-(none)}. Nothing was changed"
     echo "$installation is set up already. Nothing was changed."
     exit 0
 fi
@@ -94,5 +101,6 @@ COMPOSE_FILE=start.yaml
 PROTEODESK_ADDRESS=$address
 PROTEODESK_DATABASE_PASSWORD=$database_password
 PROTEODESK_SERVICE_SECRET=$service_secret
+PROTEODESK_PROXY_PORT=$proxy_port
 END
 echo "$installation is ready. Check it with preflight.sh, then start it there with: docker compose up -d"

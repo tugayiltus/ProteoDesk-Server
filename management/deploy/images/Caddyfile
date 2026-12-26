@@ -3,6 +3,12 @@
 	admin off
 	auto_https off
 	persist_config off
+	servers {
+		# The proxy in front of this one, if there is any. Only the last address in its header counts, the one that it
+		# saw itself. The ones before it can come from the client.
+		trusted_proxies static {$PROTEODESK_PROXY}
+		trusted_proxies_strict
+	}
 }
 
 # Gives the certificate to the site below, and closes the connection of everybody who asks for another name.

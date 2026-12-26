@@ -4,6 +4,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 preflight=$here/../../deploy/preflight.sh
+setup=$here/../../deploy/setup.sh
 original=${1:?installation}
 work=$(mktemp -d)
 copy=$work/copy
@@ -78,14 +79,31 @@ time.sleep(600)' "$1" "$2" >"$work/listening" &
         sleep 0.2
     done
 }
-for port in 443/tcp 21115/tcp 21116/tcp 21116/udp 21117/tcp; do
-    kind=SOCK_STREAM
-    [ "${port#*/}" = tcp ] || kind=SOCK_DGRAM
-    listen "$kind" "${port%/*}"
-    refused "port $port is taken" "another program uses port $port" check
+taken() { # port/protocol
+    local kind=SOCK_STREAM
+    [ "${1#*/}" = tcp ] || kind=SOCK_DGRAM
+    listen "$kind" "${1%/*}"
+    refused "port $1 is taken" "another program uses port $1" check
+    free
+}
+free() {
     kill "$helper"
     wait "$helper" || true
     helper=''
+}
+for port in 443/tcp 21115/tcp 21116/tcp 21116/udp 21117/tcp; do
+    taken "$port"
+done
+sed -i 's/^PROTEODESK_PROXY_PORT=.*/PROTEODESK_PROXY_PORT=8443/' "$copy/.env"
+listen SOCK_STREAM 443
+check
+passed 'behind a proxy port 443 may be taken'
+free
+taken 8443/tcp
+again=(--certificate none --certificate-key none --installation "$original")
+refused 'another proxy port' 'is set up with the proxy port (none)' "$setup" --address desk.example.com --proxy-port 8443 "${again[@]}"
+for port in 0 65536 127.0.0.1:8443; do
+    refused "the proxy port $port" "$port is not a port" "$setup" --address desk.example.com --proxy-port "$port" "${again[@]}"
 done
 
 mkdir "$work/small"
@@ -93,8 +111,8 @@ mount -t tmpfs -o size=64m tmpfs "$work/small"
 cp -a "$original" "$work/small/copy"
 refused 'too little storage' 'MiB of free space, but the server needs' "$preflight" --installation "$work/small/copy"
 
-certificate() { # days, address: a new certificate for the copy, with its key. With -1 day it ended yesterday.
-    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=test -addext "subjectAltName=DNS:$2" \
+certificate() { # days, DNS:name or IP:address: a new certificate for the copy, with its key. With -1 day it ended yesterday.
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=test -addext "subjectAltName=$2" \
         -keyout "$work/new.key" -out "$work/new.csr"
     openssl x509 -req -in "$work/new.csr" -signkey "$work/new.key" -days "$1" -copy_extensions copy -out "$work/new.crt"
     # Into the files that are there, so that their owners and modes stay.
@@ -102,13 +120,29 @@ certificate() { # days, address: a new certificate for the copy, with its key. W
     cat "$work/new.crt" >"$copy/keys/server.crt"
 }
 fresh
-certificate 1 desk.example.com
+certificate 1 DNS:desk.example.com
 check
 passed 'another good certificate has no problem'
-certificate -1 desk.example.com
+certificate -1 DNS:desk.example.com
 refused 'an old certificate' 'server.crt is no longer valid' check
-certificate 1 other.example.com
+certificate 1 DNS:other.example.com
 refused 'a certificate for another name' 'server.crt is not for the address desk.example.com' check
+address() { sed -i "s/^PROTEODESK_ADDRESS=.*/PROTEODESK_ADDRESS=$1/" "$copy/.env"; }
+own=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+address "$own"
+certificate 1 "IP:$own"
+check
+passed 'an address of this computer has no problem'
+certificate 1 "DNS:$own"
+refused 'an address as the name in a certificate' "server.crt is not for the address $own" check
+# For documentation only, so no computer has it.
+address 192.0.2.10
+certificate 1 IP:192.0.2.10
+check
+passed 'a public address may belong to a router'
+address 192.168.254.253
+certificate 1 IP:192.168.254.253
+refused 'a private address of another computer' '192.168.254.253 is not an address of this computer' check
 fresh
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 >"$copy/keys/server.key"
 refused 'the key of another certificate' 'does not belong to' check

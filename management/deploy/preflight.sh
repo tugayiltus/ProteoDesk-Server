@@ -9,8 +9,12 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # restore.sh needs "docker compose config --no-env-resolution", which is new in this version.
 COMPOSE_MINIMUM=2.35.0
 FREE_GIB=5
-# As in compose.yaml. The first is the console, the others are hbbs and hbbr.
-PORTS=(443/tcp 21115/tcp 21116/tcp 21116/udp 21117/tcp)
+# As in compose.yaml. The console has this one, or the one that setup.sh got for a proxy.
+CONSOLE_PORT=443
+# hbbs and hbbr.
+PORTS=(21115/tcp 21116/tcp 21116/udp 21117/tcp)
+# An address of these is only good in its own network, so it has to be one of this computer.
+PRIVATE='^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$'
 
 usage() {
     echo "usage: preflight.sh [--installation FOLDER], which is $DEFAULT_INSTALLATION if not given" >&2
@@ -24,7 +28,7 @@ while [ $# -gt 0 ]; do
     shift 2
 done
 need_root
-for program in docker openssl ss; do
+for program in docker openssl ss ip; do
     command -v "$program" >/dev/null || fail "the program $program is missing"
 done
 [ -f "$installation/.env" ] || fail "there is no server in $installation. Run setup.sh first"
@@ -47,15 +51,24 @@ compose_version() {
 }
 
 ports() {
-    local port number protocol own user
+    local port number protocol own user console
+    console=$(setting PROTEODESK_PROXY_PORT "$installation/.env")
     # This server itself may use them already. Docker says it as "8443/tcp":[{"HostIp":"","HostPort":"443"}].
     own=$(docker ps --quiet --filter "label=com.docker.compose.project=$PROJECT" | xargs --no-run-if-empty docker inspect --format '{{json .HostConfig.PortBindings}}')
-    for port in "${PORTS[@]}"; do
+    for port in "${console:-$CONSOLE_PORT}/tcp" "${PORTS[@]}"; do
         number=${port%/*} protocol=${port#*/}
         ! grep -qE "/$protocol\":\[\{\"HostIp\":\"[^\"]*\",\"HostPort\":\"$number\"" <<<"$own" || continue
         user=$(ss --no-header --listening --numeric --processes "--$protocol" "sport = :$number")
         [ -z "$user" ] || problem ports "another program uses port $port. Stop it: $user"
     done
+}
+
+address() {
+    local address
+    address=$(setting PROTEODESK_ADDRESS "$installation/.env")
+    [[ $address =~ $PRIVATE ]] || return 0
+    [ -n "$(ip -4 -oneline address show to "$address/32")" ] ||
+        problem address "$address is not an address of this computer. It has: $(ip -4 -brief address show scope global | awk '{ print $1, $3 }' | paste -sd ',')"
 }
 
 storage() {
@@ -118,6 +131,7 @@ images() {
 docker info >/dev/null || fail 'Docker does not answer. Start it first'
 compose_version
 ports
+address
 storage
 certificate
 permissions
