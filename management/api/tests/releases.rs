@@ -474,7 +474,16 @@ async fn a_proven_device_gets_the_files_of_a_release(pool: PgPool) {
 
     // The same list can be taken again. Devices get the one that was taken last.
     assert_eq!(lab.root.post(METADATA, Value::Null).await.status, StatusCode::NO_CONTENT);
-    // A package needs an offer.
+    // A package needs an offer. One to another device does not count.
+    sqlx::query(
+        "WITH other AS (INSERT INTO devices (id, rustdesk_id, uuid, owner_id, hostname, os) \
+         SELECT gen_random_uuid(), 'other', 'other', owner_id, '', '' FROM devices LIMIT 1 RETURNING id) \
+         INSERT INTO update_offers (device_id, version, staged) SELECT id, $1, false FROM other",
+    )
+    .bind(VERSION)
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(ask(&lab, 1, "targets", PACKAGE).await.0, StatusCode::NOT_FOUND);
     let policy = json!({ "policy": { "channel": "stable", "rule": { "mode": "automatic" } } });
     assert_eq!(lab.root.call(Method::PUT, "/update-policy", policy).await.status, StatusCode::NO_CONTENT);
