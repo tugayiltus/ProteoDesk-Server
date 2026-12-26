@@ -94,7 +94,9 @@ def work(step: str, console: Console, target: str) -> None:
         start(CONTROLLER, target)
         time.sleep(5)
         check(f"{step}: a session works, {kind}", types(CONTROLLER), path(CONTROLLER))
-        check(f"{step}: its path, {kind}", kind in path(CONTROLLER) and relayed() == pairs + (relay == "Y"), path(CONTROLLER))
+        # A client that hbbs sends to the relay does not log its path, so there the new pair in hbbr is the proof.
+        new = relayed() - pairs
+        check(f"{step}: its path, {kind}", new == 1 if relay == "Y" else new == 0 and kind in path(CONTROLLER), f"{path(CONTROLLER)}, {new} new pairs in hbbr")
         close(CONTROLLER)
         ended = wait(lambda: newest()["state"] == "ended")
         total = console.call("GET", "/connections?page_size=1")["total"]
