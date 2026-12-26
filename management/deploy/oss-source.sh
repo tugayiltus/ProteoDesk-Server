@@ -3,9 +3,9 @@
 # The source is the folder in which a RustDesk server keeps its key pair and its database. Nothing here writes to it.
 
 DATABASE_FILE=db_v2.sqlite3
-SOURCE_FILES=("$SERVER_KEY" "$SERVER_KEY.pub" "$DATABASE_FILE" "$DATABASE_FILE-wal" "$DATABASE_FILE-journal")
-# SQLite makes the last one again when it is missing.
-DATA_FILES=("${SOURCE_FILES[@]}" "$DATABASE_FILE-shm")
+SOURCE_FILES=("$SERVER_KEY" "$SERVER_KEY.pub" "$DATABASE_FILE" "$DATABASE_FILE-wal")
+# All that SQLite can have beside the database.
+DATA_FILES=("${SOURCE_FILES[@]}" "$DATABASE_FILE-journal" "$DATABASE_FILE-shm")
 # The version that the tests move. Others have the same files, but nobody tried them.
 TESTED_VERSION=1.1.16
 PEER_COLUMNS='guid id uuid pk created_at user status note info'
@@ -17,6 +17,10 @@ COMPARED_OPTIONS=(hbbs:port hbbs:relay-servers hbbs:relay-regions hbbs:key hbbs:
 SECRET_KEY_BYTES=64
 # The first one with the option -safe.
 SQLITE_VERSION=3.37
+# The user and group "nobody", which own nothing.
+NOBODY=65534
+# Folders with a database for this user, each with the process that made it.
+LOOKS=/run/proteodesk-look
 COPY_ATTEMPTS=10
 
 declare -A options=()     # "hbbs:port" and so on, only what somebody set
@@ -38,13 +42,35 @@ refuse_links() { # folder, names...
             fail "$folder/$name is a link or not a regular file. Nothing goes through it"
     done
 }
-# A folder for the work of root must not belong to the user of the server or be open to others.
-refuse_open_folder() { # folder, folder of the server
-    local user
-    user=$(stat -c %u "$1")
-    [ "$user" = 0 ] || [ "$user" != "$(stat -c %u "$2")" ] || fail "$1 belongs to the user of the server. It must belong to root"
-    [ -z "$(find "$1" -maxdepth 0 -perm /022)" ] || fail "other users can write in $1. Only its owner may"
+# Root writes only below folders that nobody else can change, up to "/". Otherwise somebody could put another folder in the place
+# of the right one. In a folder with the sticky bit, such as /tmp, nobody can move what belongs to root.
+refuse_open_path() { # folder, which must exist
+    local folder
+    folder=$(realpath "$1")
+    while :; do
+        [ "$(stat -c %u "$folder")" = 0 ] && [ -z "$(find "$folder" -maxdepth 0 -perm /022 ! -perm -1000)" ] ||
+            fail "others than root can change the folder $folder. Correct it with 'chown root $folder' and 'chmod go-w $folder', or use another place"
+        [ "$folder" != / ] || return 0
+        folder=$(dirname "$folder")
+    done
 }
+make_folder() { # folder: with all that is missing above it
+    local above=$1
+    until [ -e "$above" ]; do above=$(dirname "$above"); done
+    refuse_open_path "$above"
+    mkdir -p "$1"
+}
+# Goes into the folder of a server, which belongs to its user. Afterwards only names without a folder are safe to change.
+enter() { # folder
+    local checked
+    refuse_open_path "$(dirname "$1")"
+    [ ! -L "$1" ] || fail "$1 is a link. Nothing goes through it"
+    checked=$(stat -c %d:%i "$1")
+    cd "$1"
+    [ "$(stat -c %d:%i .)" = "$checked" ] || fail "somebody changed $1 meanwhile"
+}
+# SQLite follows this file to others and can delete them. A server that was stopped leaves none.
+has_journal() { [ -s "$1/$DATABASE_FILE-journal" ]; } # folder
 
 present_files() { # folder
     local name
@@ -66,8 +92,8 @@ copy_source() { # from, to
         refuse_links "$1" "${SOURCE_FILES[@]}"
         mapfile -t names < <(present_files "$1")
         (cd "$2" && rm -f -- "${SOURCE_FILES[@]}")
-        if before=$(sums_of "$1" 2>/dev/null) && (cd "$1" && cp -R --no-dereference -- "${names[@]}" "$2/" 2>/dev/null) &&
-            refuse_links "$2" "${SOURCE_FILES[@]}" && [ "$(sums_of "$2")" = "$before" ] && [ "$(sums_of "$1" 2>/dev/null)" = "$before" ]; then
+        if ! has_journal "$1" && before=$(sums_of "$1" 2>/dev/null) && (cd "$1" && cp -R --no-dereference -- "${names[@]}" "$2/" 2>/dev/null) &&
+            refuse_links "$2" "${SOURCE_FILES[@]}" && [ "$(sums_of "$2")" = "$before" ] && [ "$(sums_of "$1" 2>/dev/null)" = "$before" ] && ! has_journal "$1"; then
             return 0
         fi
         sleep 1
@@ -104,9 +130,24 @@ public_half() {
     [ "$(base64 -d <<<"$text" 2>/dev/null | wc -c)" = "$SECRET_KEY_BYTES" ] || return 1
     base64 -d <<<"$text" | tail -c 32 | base64 -w 0
 }
-# The database can come from anybody. So nothing in it may run a function that reaches out of it.
-query() { # folder with a copy, SQL
-    sqlite3 -safe -init /dev/null -batch -noheader -bail "$1/$DATABASE_FILE" "PRAGMA trusted_schema=OFF; $2"
+# The database can come from anybody. So nothing in it may run a function that reaches out of it, and the program that reads it
+# has no rights and sees only a copy without the keys.
+query() ( # folder with a copy, SQL
+    files=("$1/$DATABASE_FILE")
+    [ ! -f "$1/$DATABASE_FILE-wal" ] || files+=("$1/$DATABASE_FILE-wal")
+    look=$(mktemp -d "$LOOKS.$$.XXXXXX") || exit 1
+    trap 'rm -rf "${look:?}"' EXIT
+    cp -- "${files[@]}" "$look/" && chown -R "$NOBODY:$NOBODY" "$look" && cd "$look" &&
+        setpriv --reuid "$NOBODY" --regid "$NOBODY" --clear-groups --no-new-privs env -i "PATH=$PATH" \
+            sqlite3 -safe -init /dev/null -batch -noheader -bail "$DATABASE_FILE" "PRAGMA trusted_schema=OFF; $2"
+)
+# What runs that were killed left behind.
+remove_old_looks() {
+    local look process
+    for look in "$LOOKS".*; do
+        process=${look#"$LOOKS".}
+        [ ! -d "$look" ] || [ -d "/proc/${process%%.*}" ] || rm -rf "${look:?}"
+    done
 }
 # What hbbs never makes: views, triggers and other tables, which could run something when they are read.
 foreign_parts() { # folder with a copy
@@ -319,6 +360,8 @@ need_sqlite() {
     command -v sqlite3 >/dev/null || fail 'the program sqlite3 is missing. Install it with the package manager of this computer'
     answer=$(sqlite3 -safe :memory: 'SELECT 1' 2>/dev/null) || answer=''
     [ "$answer" = 1 ] || fail "this sqlite3 has no safe mode for foreign databases. Version $SQLITE_VERSION or later is needed"
+    command -v setpriv >/dev/null || fail 'the program setpriv is missing. It is a part of util-linux'
+    remove_old_looks
 }
 open_source() {
     local program words container
@@ -326,6 +369,7 @@ open_source() {
     [ -d "$source" ] || fail "there is no folder $source"
     source=$(realpath "$source")
     refuse_links "$source" "${DATA_FILES[@]}" .env
+    ! has_journal "$source" || fail "$source/$DATABASE_FILE-journal shows a change that did not end. Start hbbs of the old server, stop it cleanly and try again"
     for program in hbbs hbbr; do
         container=${!program}
         if [ -n "$container" ]; then

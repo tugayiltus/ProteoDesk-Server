@@ -4,6 +4,8 @@
 kill_before_change() {
     local changes
     case $BASH_COMMAND in
+        # Copies to look at, which are only for the run itself.
+        *look* | *LOOKS*) return 0 ;;
         cp\ * | mv\ * | rm\ * | rmdir\ * | mkdir\ * | mktemp\ * | chown\ * | chmod\ * | sync\ * | import_devices\ * | printf*state.partial*) ;;
         *=\$\(mktemp* | *=\$\(docker\ create* | docker\ start\ * | docker\ stop\ * | compose\ stop\ * | compose\ up\ * | compose\ create\ *) ;;
         *) return 0 ;;

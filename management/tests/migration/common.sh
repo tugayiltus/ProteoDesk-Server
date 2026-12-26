@@ -9,12 +9,18 @@ PROJECT=proteodesk-migration-test
 IMAGE=proteodesk-migration-test
 work=$(mktemp -d)
 : >"$work/last"
-site=$work/site
+# Only root may change the folders above the servers. Everybody may look, so that the checks need no rights.
+area=$(sudo mktemp -d)
+sudo chmod 755 "$area"
+site=$area/site
+backups=$area/backups
+sudo mkdir "$backups"
 data=$site/data
 
 compose() { sudo docker compose --project-directory "$site" --file "$site/compose.yaml" --env-file "$site/.env" --env-file "$site/images.env" "$@"; }
-remove_site() {
-    [ ! -e "$site/compose.yaml" ] || compose down --volumes --remove-orphans >/dev/null 2>&1
+remove_all() {
+    [ ! -e "$site/compose.yaml" ] || compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    sudo rm -rf "${area:?}" "${work:?}"
 }
 check() { # description, command...
     local what=$1
@@ -60,11 +66,10 @@ build_management() {
 }
 set_site() { sudo sed -i "s|^$1=.*|$1=$2|" "$site/.env"; }
 install_site() { # image of hbbs and hbbr, network of the clients
-    mkdir -p "$data"
-    cp "$FILES/compose.yaml" "$site/"
-    printf '%s\n' "POSTGRES_PASSWORD=$(openssl rand -hex 16)" RELAY=hbbr:21117 ALWAYS_USE_RELAY=N "CLIENT_NETWORK=$2" >"$site/.env"
-    printf '%s\n' "PROTEODESK_MANAGEMENT_IMAGE=$IMAGE" "PROTEODESK_HBBS_IMAGE=$1" "PROTEODESK_HBBR_IMAGE=$1" >"$site/images.env"
-    sudo chown -R root:root "$site"
+    sudo mkdir -p "$data"
+    sudo cp "$FILES/compose.yaml" "$site/"
+    printf '%s\n' "POSTGRES_PASSWORD=$(openssl rand -hex 16)" RELAY=hbbr:21117 ALWAYS_USE_RELAY=N "CLIENT_NETWORK=$2" | sudo tee "$site/.env" >/dev/null
+    printf '%s\n' "PROTEODESK_MANAGEMENT_IMAGE=$IMAGE" "PROTEODESK_HBBS_IMAGE=$1" "PROTEODESK_HBBR_IMAGE=$1" | sudo tee "$site/images.env" >/dev/null
     compose up --detach --wait --wait-timeout 120 database management >/dev/null 2>&1
     service setup "$(compose exec -T management proteodesk-management setup-code 2>/dev/null)"
 }

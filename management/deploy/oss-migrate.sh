@@ -82,8 +82,8 @@ make_backup() {
     case $target/ in "$source"/*) fail 'the backup must not be in the folder of the old server' ;; esac
     name=rustdesk-$(date -u +%Y%m%dT%H%M%SZ)
     [ ! -e "$target/$name" ] || fail "$target/$name is already there"
-    mkdir -p "$target"
-    refuse_open_folder "$target" "$source"
+    make_folder "$target"
+    refuse_open_path "$target"
     # What an interrupted run left has the private key and must not stay.
     rm -rf "$target"/.rustdesk-backup.*
     partial=$(mktemp -d "$target/.rustdesk-backup.XXXXXX")
@@ -112,6 +112,7 @@ entry() { sed -n "s/^$1=//p" "$backup/manifest"; }
 check_backup() {
     [ -f "$backup/manifest" ] && [ -f "$backup/$SUMS" ] || fail "$backup is not a backup of oss-migrate.sh"
     backup=$(realpath "$backup")
+    refuse_open_path "$backup"
     (cd "$backup" && sha256sum --check --quiet --strict "$SUMS" >&2) || fail "the backup $backup is damaged"
     [ "$(entry format)" = "$OSS_FORMAT" ] || fail 'the backup has a format that this program does not know'
     [ "$(sums_of "$backup/files")" = "$(cat "$backup/files.sums")" ] || fail "the backup $backup is damaged"
@@ -128,7 +129,8 @@ open_installation() {
     data=$(realpath "$installation/data")
     case $data/ in "$source"/*) fail 'the old server and the installation must not share a folder' ;; esac
     case $source/ in "$data"/*) fail 'the old server and the installation must not share a folder' ;; esac
-    refuse_open_folder "$installation" "$data"
+    refuse_open_path "$installation"
+    refuse_open_path "$(dirname "$data")"
     [ "$(stat -c %d "$installation")" = "$(stat -c %d "$data")" ] || fail "$data must be on the same file system as $installation"
     refuse_links "$data" "${DATA_FILES[@]}" .env
     notes=$installation/oss-migration
@@ -272,40 +274,42 @@ same_move() {
     [ "$(noted source)" = "$source" ] || fail "a move from $(noted source) has begun here. Finish it or take it back first"
     [ "$(noted backup)" = "$(sha256sum <"$backup/$SUMS")" ] || fail 'the move that has begun here uses another backup'
 }
-move_files() { # from, to
-    local name
+# The user of a server can swap any name in its folder. So these stay inside of it, and what comes from there or goes there is
+# otherwise only in folders of root.
+take_out() ( # folder of a server, folder of root
     mkdir -p "$2"
-    refuse_links "$1" "${DATA_FILES[@]}"
+    enter "$1"
+    refuse_links . "${DATA_FILES[@]}"
     for name in "${DATA_FILES[@]}"; do
-        ! is_there "$1/$name" || mv -T "$1/$name" "$2/$name"
+        ! is_there "$name" || mv -T "$name" "$2/$name"
     done
-}
-# Replaces the files in a folder with those of the backup. The user of the server can write in this folder and could swap any
-# name in it, so the new files grow in a folder that only root can open, and root stays inside of it.
+    refuse_links "$2" "${DATA_FILES[@]}"
+)
+put_in() ( # folder of root, folder of a server
+    enter "$2"
+    for name in "${DATA_FILES[@]}"; do
+        ! is_there "$1/$name" || mv -T "$1/$name" "$name"
+    done
+    sync --file-system .
+)
+# Replaces the files in the folder of a server with those of the backup.
 put_files() ( # folder
     owner_of=$(stat -c %u:%g "$1")
     mapfile -t names < <(present_files "$backup/files")
-    refuse_links "$1" "${DATA_FILES[@]}"
-    for left in "$1"/.oss-new.*; do
-        is_there "$left" || continue
-        [ ! -L "$left" ] && [ "$(stat -c %u:%a "$left")" = 0:700 ] || fail "$left is not from this program. Nothing goes through it"
-        rm -rf "$left"
-    done
-    new=$(mktemp -d "$1/.oss-new.XXXXXX")
-    cd "$new"
-    [ "$(pwd -P)" = "$new" ] && [ "$(stat -c %u:%a .)" = 0:700 ] || fail "somebody changed $new meanwhile"
+    rm -rf "${work:?}/new"
+    mkdir "$work/new"
     for name in "${names[@]}"; do
-        cp "$backup/files/$name" "$name"
-        chmod 600 "$name"
-        chown -h "$owner_of" "$name"
-        sync "$name"
+        cp "$backup/files/$name" "$work/new/$name"
+        chmod 600 "$work/new/$name"
+        chown "$owner_of" "$work/new/$name"
+        sync "$work/new/$name"
     done
-    (cd "$1" && rm -f -- "${DATA_FILES[@]}")
-    for name in "${names[@]}"; do mv -T "$name" "$1/$name"; done
-    cd "$1"
-    rmdir "$new"
-    refuse_links "$1" "${DATA_FILES[@]}"
-    [ "$(sums_of "$1")" = "$(cat "$backup/files.sums")" ] || fail "the files in $1 are not those of the backup"
+    enter "$1"
+    refuse_links . "${DATA_FILES[@]}"
+    rm -f -- "${DATA_FILES[@]}"
+    put_in "$work/new" "$1"
+    refuse_links . "${DATA_FILES[@]}"
+    [ "$(sums_of .)" = "$(cat "$backup/files.sums")" ] || fail "the files in $1 are not those of the backup"
 )
 has_files() { # folder
     local name
@@ -327,6 +331,7 @@ migrate() {
     fi
     refuse_links "$source" "${DATA_FILES[@]}"
     refuse_running "$source"
+    ! has_journal "$source" || fail 'the old server ran or changed after the backup. Make a new backup'
     [ "$(sums_of "$source")" = "$(cat "$backup/files.sums")" ] || fail 'the old server ran or changed after the backup. Make a new backup'
     make_containers
     check_mounts
@@ -349,7 +354,7 @@ migrate() {
     fi
     if [ "$(noted step)" = aside ]; then
         compose stop hbbs hbbr >&2
-        move_files "$data" "$notes/before"
+        take_out "$data" "$notes/before"
         note_step files
     fi
     if [ "$(noted step)" = files ]; then
@@ -405,24 +410,28 @@ take_back() {
     [ ! -e "$source" ] || refuse_links "$source" "${DATA_FILES[@]}"
     if [ "$(noted step)" != back-start ]; then
         if ! source_works; then
+            [ ! -e "$source" ] || refuse_open_path "$(dirname "$source")"
             [ -n "$replace" ] || fail "the files in $source are not usable. --replace writes those of the backup there and keeps the present ones"
             case $(noted step) in back-*) ;; *) note_step back-source ;; esac
         fi
         if [ "$(noted step)" = back-source ]; then
-            mkdir -p "$source"
+            make_folder "$source"
             # Only the files from before the first try are worth keeping.
-            [ -e "$notes/source" ] || { move_files "$source" "$notes/source.partial" && mv "$notes/source.partial" "$notes/source"; }
+            if [ ! -e "$notes/source" ]; then
+                take_out "$source" "$notes/source.partial"
+                mv -T "$notes/source.partial" "$notes/source"
+            fi
             put_files "$source"
         fi
         case $(noted step) in back-restore) ;; *) note_step back-aside ;; esac
     fi
     if [ "$(noted step)" = back-aside ]; then
         compose stop hbbs hbbr >&2
-        move_files "$data" "$notes/after"
+        take_out "$data" "$notes/after"
         note_step back-restore
     fi
     if [ "$(noted step)" = back-restore ]; then
-        [ ! -d "$notes/before" ] || move_files "$notes/before" "$data"
+        [ ! -d "$notes/before" ] || put_in "$notes/before" "$data"
         note_step back-start
     fi
     for container in "${start[@]}"; do

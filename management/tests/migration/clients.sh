@@ -8,7 +8,6 @@ LAB=$MANAGEMENT/tests/lab
 export LAB_OUT=${LAB_OUT:-$work/lab}
 SERVERS=proteodesk-migration-servers
 old=/var/lib/docker/volumes/proteodesk-lab_server-data/_data
-backups=$work/backups
 
 finish() {
     code=$?
@@ -19,8 +18,7 @@ finish() {
         echo '--- services'
         compose logs --tail 60 || true
     fi
-    remove_site || true
-    sudo rm -rf "${work:?}"
+    remove_all || true
     exit "$code"
 }
 trap finish EXIT
@@ -67,8 +65,6 @@ mkdir -p "$LAB_OUT"
 build_management
 docker build --quiet --file "$FILES/servers.Dockerfile" --tag "$SERVERS" "$LAB/target/hbbs" >/dev/null
 install_site "$SERVERS" proteodesk-lab_lab
-mkdir "$backups"
-sudo chown root:root "$backups"
 
 echo '--- stock servers'
 before_settings=$(settings)

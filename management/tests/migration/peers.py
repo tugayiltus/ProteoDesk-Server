@@ -1,7 +1,7 @@
 """Synthetic devices in the database of hbbs, read and written without the code of the scripts.
 
 Usage: peers.py fill DATABASE COUNT | rows DATABASE | expected DATABASE | note DATABASE | drop DATABASE
-       | view DATABASE | trigger DATABASE
+       | view DATABASE | trigger DATABASE | journal DATABASE FILE
 """
 
 import base64
@@ -10,11 +10,13 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 
 FIRST_ID = 900_000_001
 LONGEST_ID = 64
+SECTOR = 512
 # What somebody else could put into the file. hbbs never does.
 FOREIGN = {
     "view": "ALTER TABLE peer RENAME TO held; CREATE VIEW peer AS SELECT * FROM held;",
@@ -38,6 +40,18 @@ def fill(database: str, count: int) -> None:
         )
     connection.commit()
     os._exit(0)  # Closing would empty the log.
+
+
+def leave_journal(database: str, victim: str) -> None:
+    """Leaves the journal of a change that did not end and that names another file, which SQLite deletes at the next look."""
+    connection = sqlite3.connect(database)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    connection.close()
+    page_size, pages = struct.unpack(">H10xI", pathlib.Path(database).read_bytes()[16:32])
+    magic, name = bytes.fromhex("d9d505f920a163d7"), victim.encode()
+    header = magic + struct.pack(">5I", 0, 0, pages, SECTOR, page_size)
+    end = struct.pack(">I", 2**30 // page_size + 1) + name + struct.pack(">II", len(name), sum(name)) + magic
+    pathlib.Path(f"{database}-journal").write_bytes(header.ljust(SECTOR, b"\0") + end)
 
 
 def read(database: str) -> list[tuple]:
@@ -67,6 +81,8 @@ def main() -> None:
         change = "DELETE FROM peer" if command == "drop" else "UPDATE peer SET note = 'changed'"
         with sqlite3.connect(database) as connection:
             assert connection.execute(f"{change} WHERE id = ?", (str(FIRST_ID),)).rowcount == 1
+    elif command == "journal":
+        leave_journal(database, sys.argv[3])
     elif command in FOREIGN:
         with sqlite3.connect(database) as connection:
             connection.executescript(FOREIGN[command])

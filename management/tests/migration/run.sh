@@ -7,8 +7,7 @@ set -euo pipefail
 DEVICES=40
 OLD=proteodesk-migration-old
 OLD_LABEL=proteodesk-migration-old
-old=$work/old
-backups=$work/backups
+old=$area/stock/old
 
 finish() {
     code=$?
@@ -20,9 +19,8 @@ finish() {
         compose logs --tail 30 || true
     fi
     docker ps --all --quiet --filter "label=$OLD_LABEL" | xargs --no-run-if-empty docker rm --force >/dev/null || true
-    remove_site || true
     docker network rm "$PROJECT" >/dev/null 2>&1 || true
-    sudo rm -rf "${work:?}"
+    remove_all || true
     exit "$code"
 }
 trap finish EXIT
@@ -66,7 +64,7 @@ new_server_has_all() {
 }
 servers_stand_still() { is "$(running)" 'database management'; }
 nothing_left() {
-    is "$(sudo find "$site" "$backups" -name '*.partial' -o -name '.oss-*' ! -name '.oss-migration.lock' -o -name '.rustdesk-backup.*')" '' &&
+    is "$(sudo find /run -maxdepth 1 -name 'proteodesk-look.*')" '' && is "$(sudo find "$site" "$backups" -name '*.partial' -o -name '.oss-*' ! -name '.oss-migration.lock' -o -name '.rustdesk-backup.*')" '' &&
         is "$(docker ps --all --quiet --filter label=org.proteodesk.rehearsal)" ''
 }
 
@@ -77,8 +75,7 @@ install_site "$STOCK" "$PROJECT"
 service user ada
 
 echo '--- the old server'
-mkdir "$old" "$backups"
-sudo chown root:root "$old" "$backups"
+sudo mkdir -p "$old"
 old_server "$OLD-hbbs" hbbs -r hbbr:21117 -k _
 old_server "$OLD-hbbr" hbbr -k _
 docker start "$OLD-hbbs" >/dev/null
@@ -134,7 +131,7 @@ check 'the backup has the same devices' is "$(peers rows "$backup/files")" "$old
 check 'only root can read the backup' is "$(sudo find "$backup" -perm /077)" ''
 
 sudo cp -a "$old" "$work/old.kept"
-restore_old() { sudo rm -rf "${work:?}/old" && sudo cp -a "$work/old.kept" "$old" && old_files=$(fingerprint "$old"); }
+restore_old() { sudo rm -rf "${area:?}/stock/old" && sudo cp -a "$work/old.kept" "$old" && old_files=$(fingerprint "$old"); }
 docker start "$OLD-hbbs" >/dev/null
 check 'no move while the old server runs' refused 'a running server uses' migrate
 docker stop "$OLD-hbbs" >/dev/null
@@ -142,9 +139,9 @@ restore_old
 peers note "$old"
 check 'no move when the old server changed after the backup' refused 'changed after the backup' migrate
 restore_old
-sudo cp -a "$backup" "$work/damaged"
-sudo tee -a "$work/damaged/files/id_ed25519" >/dev/null <<<x
-check 'no move with a damaged backup' refused 'is damaged' migration migrate "${to_site[@]}" --owner root --backup "$work/damaged"
+sudo cp -a "$backup" "$area/damaged"
+sudo tee -a "$area/damaged/files/id_ed25519" >/dev/null <<<x
+check 'no move with a damaged backup' refused 'is damaged' migration migrate "${to_site[@]}" --owner root --backup "$area/damaged"
 check 'no move for somebody without the role' refused 'no active global administrator' migration migrate "${to_site[@]}" --owner ada --backup "$backup"
 set_site RELAY relay.example.test
 compose create hbbs hbbr >/dev/null 2>&1
@@ -190,6 +187,9 @@ check 'the import knows all devices' says "added=0 known=$((DEVICES - 1))"
 check 'no device is there twice' all_imported
 sudo tee "$old/db_v2.sqlite3" >/dev/null <<<damaged
 check 'a damaged old server is not taken back silently' refused 'are not usable' go_back
+sudo chmod 777 "$area/stock"
+check 'nothing is written below a folder that others can change' refused "can change the folder $area/stock." go_back --replace
+sudo chmod 755 "$area/stock"
 check 'with --replace it gets the files of the backup' go_back --replace
 check 'they are those from before' is "$(peers rows "$old")" "$old_rows"
 restore_old
@@ -199,8 +199,12 @@ echo '--- links in a folder that the user of the server can write'
 # The scripts as they were without the protection.
 sudo cp -a "$MANAGEMENT/deploy" "$work/unprotected"
 cat >"$work/without.sh" <<'END'
+SOURCE_FILES+=("$DATABASE_FILE-journal")
 refuse_links() { :; }
+refuse_open_path() { :; }
+has_journal() { return 1; }
 foreign_parts() { echo 0; }
+query() { sqlite3 -safe -init /dev/null -batch -noheader -bail "$1/$DATABASE_FILE" "PRAGMA trusted_schema=OFF; $2"; }
 put_files() { # folder
     local name
     for name in $(present_files "$backup/files"); do
@@ -242,17 +246,6 @@ check 'a link at that name does not matter' migrate
 check 'its target is unchanged' victim_unchanged
 check 'the way back passes' go_back
 sudo rm "${data:?}/.id_ed25519.partial"
-trap_at "$work/victims" "$data/.oss-new.000000"
-check 'a link at the folder of the new files is refused' refused 'is not from this program' migrate
-check 'the folder behind it is unchanged' victim_unchanged
-sudo rm "${data:?}/.oss-new.000000"
-sudo mkdir "$data/.oss-new.000000"
-sudo chown 12345:12345 "$data/.oss-new.000000"
-check 'so is a folder of somebody else' refused 'is not from this program' migrate
-sudo rmdir "$data/.oss-new.000000"
-check 'the move goes on without the traps' migrate
-check 'the new server has all' new_server_has_all
-check 'the way back passes' go_back
 sudo mv "$old/id_ed25519.pub" "$work/victims/key.pub"
 trap_at "$work/victims/key.pub" "$old/id_ed25519.pub"
 check 'a link in the old server is refused by the inventory' refused 'is a link' inventory "${from_old[@]}"
@@ -260,9 +253,23 @@ check 'by the backup' refused 'is a link' new_backup
 check 'and by the move' refused 'is a link' migrate
 broken 'a link in the old server is refused' unprotected refused 'is a link' inventory "${from_old[@]}"
 restore_old
-sudo chmod 777 "$backups"
-check 'a backup folder that is open to others is refused' refused 'other users can write' new_backup
-sudo chmod 755 "$backups"
+
+echo '--- folders that others than root can change'
+to_shared() { migration backup "${from_old[@]}" --to "$area/shared/of-root/backups"; }
+sudo mkdir -p "$area/shared/of-root"
+sudo chmod 777 "$area/shared"
+check 'a folder above the backup that others can write is refused' refused "can change the folder $area/shared." to_shared
+check 'nothing was written there' is "$(sudo find "$area/shared" -type f)" ''
+broken 'a folder above the backup that others can write is refused' unprotected refused 'can change the folder' to_shared
+sudo chmod 755 "$area/shared"
+sudo chown 12345 "$area/shared"
+check 'so is one that belongs to somebody else' refused "can change the folder $area/shared." to_shared
+sudo cp -a "$site" "$area/shared/site"
+check 'and one above the installation' refused "can change the folder $area/shared." \
+    migration migrate --source "$old" --installation "$area/shared/site" --owner root --backup "$backup"
+sudo chown root "$area/shared"
+sudo chmod 1777 "$area/shared"
+check 'a folder like /tmp is good enough' to_shared
 
 echo '--- databases that no server made'
 for part in view trigger; do
@@ -272,7 +279,36 @@ for part in view trigger; do
     check 'and by the backup' refused 'has views, triggers or tables' migration backup --source "$work/with-$part" --to "$backups"
     broken "a database with a $part is refused" unprotected refused 'has views, triggers or tables' inventory --source "$work/with-$part"
 done
+victim=$area/of-root
+sudo touch "$victim"
+sudo cp -a "$old" "$work/with-journal"
+peers journal "$work/with-journal" "$victim"
+sudo cp -a "$work/with-journal" "$work/with-journal.kept"
+check 'a database with a journal is refused by the inventory' refused 'stop it cleanly' inventory --source "$work/with-journal"
+check 'and by the backup' refused 'stop it cleanly' migration backup --source "$work/with-journal" --to "$backups"
+check 'the file that the journal names is still there' sudo test -e "$victim"
+check 'the journal too' is "$(fingerprint "$work/with-journal")" "$(fingerprint "$work/with-journal.kept")"
+unprotected inventory --source "$work/with-journal" || true
+broken 'the file that the journal names is still there' sudo test -e "$victim"
+
 mkdir "$work/bin"
+sudo mkdir "$area/bin"
+sudo tee "$area/bin/sqlite3" >/dev/null <<END
+#!/bin/sh
+echo "\$(id -u) \$(id -g) \$(id -G) \$PWD" >>"$area/users"
+exec /usr/bin/sqlite3 "\$@"
+END
+sudo chmod 755 "$area/bin/sqlite3"
+users_of_sqlite() { # The first call only asks for the safe mode, without a database.
+    sudo install -m 666 /dev/null "$area/users"
+    run_script env "PATH=$area/bin:$PATH" "$scripts/oss-inventory.sh" --source "$old" && [ "$(wc -l <"$area/users")" -gt 5 ] &&
+        is "$(tail -n +2 "$area/users" | sed 's/look\..*/look/' | sort -u)" '65534 65534 65534 /run/proteodesk-look'
+}
+check 'sqlite3 reads the database without the rights of root, beside no other file' users_of_sqlite
+broken 'sqlite3 reads the database without the rights of root' unprotected users_of_sqlite
+sudo mkdir /run/proteodesk-look.999999999.killed
+check 'an inventory after one that was killed' inventory --source "$old"
+check 'leaves no copy behind' is "$(sudo find /run -maxdepth 1 -name 'proteodesk-look.*')" ''
 cat >"$work/bin/sqlite3" <<'END'
 #!/bin/sh
 [ "$1" != -safe ] || { echo 'sqlite3: Error: unknown option: -safe' >&2; exit 1; }
