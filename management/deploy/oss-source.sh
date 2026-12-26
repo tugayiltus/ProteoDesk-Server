@@ -24,6 +24,8 @@ LOOK_USER_STEP=5000000
 look_user=''
 # Folders with a database for this user, each with the process that made it.
 LOOKS=/run/proteodesk-look
+# How long the program of the old server may take to tell its version.
+PROGRAM_SECONDS=10
 COPY_ATTEMPTS=10
 
 declare -A options=()     # "hbbs:port" and so on, only what somebody set
@@ -340,6 +342,11 @@ read_container() { # hbbs or hbbr, container, folder
     rm -f "$environment"
     [ "$program" = hbbr ] || version=$(version_of docker run --rm --network none --entrypoint hbbs "$(inspect "$container" '{{.Image}}')")
 }
+# The program of the old server may belong to its user, so it gets no rights, no network and no sight of other processes.
+run_without_rights() { # command...
+    timeout "$PROGRAM_SECONDS" unshare --net --ipc --pid --fork --kill-child --mount-proc \
+        setpriv --reuid "$look_user" --regid "$look_user" --clear-groups --no-new-privs env -i "PATH=$PATH" "$@" </dev/null
+}
 version_of() { # command...
     local text
     text=$("$@" --version 2>/dev/null) || text=''
@@ -409,5 +416,5 @@ open_source() {
             read_options "$program" "$source" /dev/null ${words[@]+"${words[@]}"}
         fi
     done
-    [ -z "$hbbs_program" ] || version=$(version_of "$(realpath "$hbbs_program")")
+    [ -z "$hbbs_program" ] || version=$(version_of run_without_rights "$(realpath "$hbbs_program")")
 }
