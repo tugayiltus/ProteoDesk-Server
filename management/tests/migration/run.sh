@@ -305,8 +305,9 @@ for part in view trigger; do
     check 'and by the backup' refused 'has views, triggers or tables' migration backup --source "$work/with-$part" --to "$backups"
     broken "a database with a $part is refused" unprotected refused 'has views, triggers or tables' inventory --source "$work/with-$part"
 done
+# Not empty, because SQLite takes an empty file as one that is not there.
 victim=$area/of-root
-sudo touch "$victim"
+sudo tee "$victim" >/dev/null <<<'belongs to root'
 sudo cp -a "$old" "$work/with-journal"
 peers journal "$work/with-journal" "$victim"
 sudo cp -a "$work/with-journal" "$work/with-journal.kept"
