@@ -22,7 +22,8 @@ const ID: &str = "7b0f1a52-6a52-4c39-9d0e-0d2f3a1f5c11";
 /// Gives always the same answer, or none, and keeps the requests.
 struct Stand {
     root: Console,
-    folder: TempDir,
+    /// Holds the socket until the end of the test.
+    _folder: TempDir,
     answer: Arc<Mutex<Value>>,
     requests: Arc<Mutex<Vec<Value>>>,
 }
@@ -49,7 +50,7 @@ impl Stand {
         root.app = ask_helper(root.app, socket);
         Self {
             root,
-            folder,
+            _folder: folder,
             answer,
             requests,
         }
@@ -164,7 +165,7 @@ async fn only_global_administrators_reach_the_helper(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_missing_helper_is_told(pool: PgPool) {
-    let root = admin(&pool).await;
+    let mut root = admin(&pool).await;
     assert_eq!(root.get(SERVER).await.body, json!({ "helper": false }));
     let none = root.post(SERVER, json!({ "version": "1.5.5" })).await;
     assert_eq!(
@@ -172,9 +173,9 @@ async fn a_missing_helper_is_told(pool: PgPool) {
         (StatusCode::BAD_REQUEST, json!({ "error": "No update helper is configured" }))
     );
 
-    let mut stand = Stand::new(&pool).await;
-    stand.root.app = ask_helper(root.app.clone(), stand.folder.path().join("nobody.sock"));
-    let silent = stand.root.get(SERVER).await;
+    let folder = TempDir::new().unwrap();
+    root.app = ask_helper(root.app, folder.path().join("nobody.sock"));
+    let silent = root.get(SERVER).await;
     let expected = (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "The update helper does not answer" }));
     assert_eq!((silent.status, silent.body), expected);
 }
