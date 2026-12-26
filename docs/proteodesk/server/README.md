@@ -248,16 +248,16 @@ restore.sh --backup /backup/server/proteodesk-<time> --installation /srv/proteod
 
 The script checks the backup and the key before it writes anything. It refuses a folder or a Compose project that is in use. With `--replace` it replaces them, keeps the files as `<folder>.replaced-<time>` and the database as `proteodesk_replaced`, and goes back when a step before the exchange of the databases fails. Delete both when you no longer need them, because they hold secrets too. Use the folder name of the original server, unless `compose.yaml` sets a project name.
 
-What was ended after the backup must not come back, so after a restore:
+A restored server only loses access compared with the backup, so what was ended or blocked since then does not come back:
 
-- Everybody signs in again. Codes for invitations and for getting back in have to be made again.
-- In an empty environment all API tokens and recovery codes have ended. Create new ones. With `--replace`, those that the replaced database still has keep working.
-- With `--replace`, accounts and devices that are disabled or missing in the replaced database are disabled. Newer passwords, second factors and device keys stay. An account whose newer sign-in cannot be taken over needs a new password, and its API tokens end. The script prints the numbers. Removed device passwords in address books stay removed, and the stricter settings for second factors and saved passwords stay.
-- With `--replace`, an account that set up its authenticator app after the backup has no recovery codes. It can create new ones.
-- When no administrator could sign in after this, the script stops and goes back.
-- In an empty environment nobody can know what was disabled after the backup. Check accounts and devices at once.
-- Groups, rights, shared address books, providers, policies and the IDs of devices are always those of the backup. Check them when they changed.
-- `--keep-access` keeps the sessions, API tokens and codes of the backup, also those that were ended or used since. Use it only when nothing of this kind changed.
+- All sessions, API tokens, recovery codes and codes for invitations end. Everybody signs in again. Create new API tokens and recovery codes.
+- With `--replace`, accounts and devices that are disabled, suspended by the directory or missing in the replaced database are disabled.
+- With `--replace`, an account whose password, provider, email address or authenticator app changed after the backup needs a new invitation. No newer password is taken over. The same applies to a device with a newer key or another owner: it is disabled. Enroll it again, then enable it.
+- With `--replace`, group members, administrator rights, shares, access to device groups and saved device passwords stay only where the replaced database has the same ones. A device that changed its group is in none. The stricter settings for second factors, saved passwords and sign-up at a provider stay.
+- The script prints how many accounts and devices are concerned. When no administrator could sign in after this, it stops and goes back.
+- In an empty environment nobody can know who was disabled after the backup. The script warns about it. Check accounts, devices, groups and shares at once.
+- Policies, strategies, the addresses of providers and the IDs of devices are always those of the backup.
+- `--keep-access` is only for an empty environment. It keeps the sessions, API tokens and codes of the backup, also those that were ended or used since. Use it only when nothing of this kind changed.
 
 To go back to the version from before an update, or after an interrupted migration, restore the backup from before it with `--replace`. An older version does not start with a newer database.
 

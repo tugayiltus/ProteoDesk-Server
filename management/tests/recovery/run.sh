@@ -85,7 +85,7 @@ same_counts_but_access() {
     counts >"$work/counts.now" &&
         diff <(grep -vE "^($ENDED) " "$work/counts.before") <(grep -vE "^($ENDED) " "$work/counts.now")
 }
-every_table_counted() { [ "$(wc -l <"$work/counts.before")" -ge 30 ] && grep -q '^users 8$' "$work/counts.before"; }
+every_table_counted() { [ "$(wc -l <"$work/counts.before")" -ge 30 ] && grep -q '^users 9$' "$work/counts.before"; }
 same_server_key() {
     local public
     public=$(sudo cat "$site/data/id_ed25519.pub") && is "$public" "$server_key" &&
@@ -148,11 +148,25 @@ sudo python3 -c 'import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as peers:
     peers.execute("INSERT INTO peer (guid, id, uuid, pk, info) VALUES (?, ?, ?, ?, ?)", (b"1" * 16, "100000001", b"synthetic", b"2" * 32, "{}"))' "$site/data/db_v2.sqlite3"
 compose start hbbs >/dev/null 2>&1
-# Two saved device passwords, and the setting that allows them.
-removed_password=00000000-0000-4000-8000-000000000001
-newer_password=00000000-0000-4000-8000-000000000002
-sql "INSERT INTO sealed_secrets (kind, owner, key_id, sealed) SELECT 'book_entry', owner, key_id, sealed
-        FROM (SELECT key_id, sealed FROM sealed_secrets WHERE kind = 'totp') s, unnest(ARRAY['$removed_password', '$newer_password']::uuid[]) owner;
+# Rows for each way to get access. Whoever is a member, has a right or a share here loses it after the backup, but for
+# "leaver" and one saved device password, which show that a restore keeps what did not change.
+id() { echo "00000000-0000-4000-8000-00000000000$1"; }
+user() { echo "(SELECT id FROM users WHERE username = '$1')"; }
+sql "UPDATE users SET is_admin = true WHERE username = 'demoted';
+    INSERT INTO user_groups (id, name, members_visible) VALUES ('$(id 1)', 'Synthetic', true);
+    INSERT INTO user_group_members (user_group_id, user_id) VALUES ('$(id 1)', $(user leaver)), ('$(id 1)', $(user factor));
+    INSERT INTO admin_rights (user_id, user_group_id, name) VALUES ($(user leaver), '$(id 1)', 'view_members'), ($(user factor), '$(id 1)', 'view_members');
+    INSERT INTO control_roles (id, name, forbidden) VALUES ('$(id 2)', 'Synthetic', '{audio}');
+    INSERT INTO device_groups (id, name) VALUES ('$(id 3)', 'Kept'), ('$(id 4)', 'Closed');
+    INSERT INTO device_group_access (device_group_id, user_group_id, control_role_id) VALUES ('$(id 3)', '$(id 1)', '$(id 2)'), ('$(id 4)', '$(id 1)', NULL);
+    UPDATE devices SET device_group_id = '$(id 3)' WHERE rustdesk_id IN ('100000001', '100000005');
+    INSERT INTO address_books (id, owner_id, name) VALUES ('$(id 5)', $(user factor), 'Synthetic');
+    INSERT INTO address_book_shares (id, book_id, user_id, rule) VALUES ('$(id 6)', '$(id 5)', $(user leaver), 1), ('$(id 7)', '$(id 5)', $(user newpass), 3);
+    INSERT INTO identity_providers (id, name, issuer, client_id, sign_up, checks_factor)
+        VALUES ('$(id 8)', 'Synthetic', 'https://provider.example.test', 'synthetic', true, true);
+    INSERT INTO provider_groups (provider_id, name, user_group_id) VALUES ('$(id 8)', 'kept', '$(id 1)'), ('$(id 8)', 'removed', '$(id 1)');
+    INSERT INTO sealed_secrets (kind, owner, key_id, sealed) SELECT 'book_entry', owner, key_id, sealed
+        FROM (SELECT key_id, sealed FROM sealed_secrets WHERE kind = 'totp') s, unnest(ARRAY['$(id a)', '$(id b)', '$(id c)']::uuid[]) owner;
     UPDATE saved_password_settings SET shared = true;"
 server_key=$(sudo cat "$site/data/id_ed25519.pub")
 peers=$(registrations)
@@ -162,7 +176,6 @@ check 'a device proof works before the backup' journey proof
 check 'the server has its public key before the backup' same_server_key
 counts >"$work/counts.before"
 check 'the rows of every table are counted' every_table_counted
-codes_before=$(sql 'SELECT count(*) FROM recovery_codes')
 
 echo '--- backup'
 backups=$work/backups
@@ -217,7 +230,7 @@ check 'a backup with other rows than it lists is refused' refused 'does not have
 check 'a restore that failed late leaves nothing' nothing_there
 
 active_tokens() { sql 'SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL'; }
-access_ended() { is "$(active_tokens) $(sql 'SELECT (SELECT count(*) FROM recovery_codes) + (SELECT count(*) FROM sessions)')" '0 0'; }
+access_ended() { is "$(active_tokens) $(sql 'SELECT (SELECT count(*) FROM recovery_codes) + (SELECT count(*) FROM sessions)')" '0 0' && ! journey token; }
 UNKNOWN='nobody can tell which accounts and devices were disabled'
 KEPT='warning: sessions, API tokens and codes of the backup work again'
 sealing_key_is_private() { is "$(sudo stat -c '%u:%g %a' "$site/keys/secrets.key")" "$service_user:$service_user 600"; }
@@ -227,6 +240,35 @@ works() { # name of the state
     check "a sealed secret works $1" journey secret
 }
 check 'a restore into an empty environment works' restore --backup "$saved" --sealing-key "$key"
+# Fails when a migration adds a table or a column that columns.txt does not have.
+known_columns() {
+    sql "SELECT table_name || '.' || column_name FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+        WHERE table_schema = 'public' AND table_type = 'BASE TABLE'" | LC_ALL=C sort >"$work/columns.now"
+    grep -v '^#' "$files/columns.txt" | tr -d '+*' | awk '{ sub(":", "", $1); for (i = 2; i <= NF; i++) print $1 "." $i }' | LC_ALL=C sort |
+        diff - "$work/columns.now"
+}
+# Every column with "+" is in a part of restore.sh about its table.
+access_is_treated() {
+    local table names name
+    while IFS=': ' read -r table names; do
+        while IFS= read -r name; do
+            if [ "$name" = '*' ]; then
+                grep -qx "DELETE FROM $table;" "$1"
+            else
+                grep -qE "(present|UPDATE) $table .*\b$name\b" "$1"
+            fi || { echo "  not treated: $table $name"; return 1; }
+        done < <(tr ' ' '\n' <<<"$names" | sed -n 's/^+//p')
+    done < <(grep -v '^#' "$files/columns.txt")
+}
+check 'every table and column is known' known_columns
+sql 'ALTER TABLE devices ADD COLUMN blocked_at timestamptz'
+broken 'a new column is known' known_columns
+sql 'ALTER TABLE devices DROP COLUMN blocked_at; CREATE TABLE new_rights (user_id uuid)'
+broken 'a new table is known' known_columns
+sql 'DROP TABLE new_rights'
+check 'the restore treats every column that gives or takes access' access_is_treated deploy/restore.sh
+grep -v 'present control_roles' deploy/restore.sh >"$work/untreated"
+broken 'the restore treats every column that gives or takes access' access_is_treated "$work/untreated"
 check 'equal rows of every table, but for the access that ended' same_counts_but_access
 check 'sessions, API tokens and recovery codes of the backup have ended' access_ended
 check 'the restore warns that nobody knows what was disabled later' says "$UNKNOWN"
@@ -260,6 +302,7 @@ broken 'one lost row is noticed' same_counts "DELETE FROM recovery_codes WHERE c
 check 'keeping the access gives a warning' says "$KEPT"
 broken 'the access has ended although it was kept' access_ended
 check 'a session of the backup works when it was kept' journey session
+check 'an API token of the backup works when it was kept' journey token
 sql 'DELETE FROM sessions'
 broken 'a session that is not in the database' journey session
 
@@ -267,6 +310,7 @@ echo '--- an installation in use'
 marker() { sql "SELECT count(*) FROM pg_tables WHERE tablename = 'from_before'"; }
 sql 'CREATE TABLE from_before ()'
 sudo touch "$site/data/from-before"
+check 'keeping the access is refused when an installation is replaced' refused 'only for an empty environment' restore --backup "$saved" --sealing-key "$key" --replace --keep-access
 database_container=$(compose ps --quiet database)
 check 'an installation in use is not replaced without --replace' refused 'add --replace' restore --backup "$saved" --sealing-key "$key"
 untouched() { is "$(compose ps --quiet database)" "$database_container" && is "$(marker)" 1 && all_running; }
@@ -279,60 +323,69 @@ went_back() {
 check 'it goes back to the files and the database from before' went_back
 until_is 200 curl --silent --output /dev/null --write-out '%{http_code}' "$API_URL/admin/v1/health"
 
-provider=00000000-0000-4000-8000-000000000003
 change_after_backup() {
     sql "UPDATE users SET disabled_at = now() WHERE username = 'leaver';
-        UPDATE users SET password_hash = (SELECT password_hash FROM users WHERE username = 'leaver') WHERE username = 'newpass';
         DELETE FROM users WHERE username = 'deleted';
+        UPDATE users SET password_hash = $(user leaver | sed 's/SELECT id/SELECT password_hash/') WHERE username = 'newpass';
+        UPDATE users SET password_hash = NULL, provider_id = '$(id 8)', subject = 'moved' WHERE username = 'moved';
+        UPDATE users SET password_hash = NULL, provider_id = '$(id 8)', subject = 'suspended', absent_since = now() WHERE username = 'suspended';
+        UPDATE users SET is_admin = false WHERE username = 'demoted';
         UPDATE devices SET disabled_at = now() WHERE rustdesk_id = '100000002';
         DELETE FROM devices WHERE rustdesk_id = '100000003';
-        UPDATE devices SET public_key = sha256('newer') WHERE rustdesk_id = '100000004';
-        UPDATE api_tokens SET revoked_at = now() WHERE name = 'Test';
-        DELETE FROM recovery_codes WHERE ctid = (SELECT ctid FROM recovery_codes LIMIT 1);
-        DELETE FROM sealed_secrets WHERE owner = '$removed_password';
-        UPDATE sealed_secrets SET sealed = 'newer', changed_at = clock_timestamp() WHERE owner = '$newer_password';
-        INSERT INTO identity_providers (id, name, issuer, client_id, sign_up, checks_factor)
-            VALUES ('$provider', 'Synthetic', 'https://directory.example.test', 'synthetic', false, false);
-        UPDATE users SET password_hash = NULL, provider_id = '$provider', subject = 'synthetic', absent_since = now() WHERE username = 'suspended';"
+        UPDATE devices SET public_key = 'newer' WHERE rustdesk_id = '100000004';
+        UPDATE devices SET device_group_id = '$(id 4)' WHERE rustdesk_id = '100000005';
+        DELETE FROM sealed_secrets WHERE owner = '$(id a)';
+        UPDATE sealed_secrets SET sealed = 'newer', changed_at = clock_timestamp() WHERE owner = '$(id b)';
+        DELETE FROM user_group_members WHERE user_id = $(user factor);
+        DELETE FROM admin_rights WHERE user_id = $(user factor);
+        DELETE FROM device_group_access WHERE device_group_id = '$(id 4)';
+        UPDATE address_book_shares SET rule = 1 WHERE id = '$(id 7)';
+        UPDATE address_books SET owner_id = $(user newpass) WHERE id = '$(id 5)';
+        DELETE FROM provider_groups WHERE name = 'removed';
+        UPDATE user_groups SET members_visible = false;
+        UPDATE control_roles SET forbidden = '{file}' WHERE id = '$(id 2)';
+        UPDATE identity_providers SET sign_up = false, checks_factor = false;"
     journey enroll newapp
-    journey enroll lostapp
-    # As if its key had been replaced after the backup.
-    sql "UPDATE sealed_secrets SET key_id = '0000000000000000' WHERE owner = (SELECT id FROM users WHERE username = 'lostapp');
-        UPDATE sign_in_settings SET second_factor = 'administrators';
-        UPDATE saved_password_settings SET shared = false;"
+    sql "UPDATE sign_in_settings SET second_factor = 'administrators'; UPDATE saved_password_settings SET shared = false;"
 }
-account_is_disabled() { is "$(sql "SELECT disabled_at IS NOT NULL FROM users WHERE username = '$1'")" t && ! journey login "$1" "$2"; }
-device_is_disabled() { is "$(sql "SELECT disabled_at IS NOT NULL FROM devices WHERE rustdesk_id = '$1'")" t; }
-password_is_newer() { journey login newpass 3 && ! journey login newpass 2; }
-device_key_is_newer() { is "$(sql "SELECT public_key = sha256('newer') FROM devices WHERE rustdesk_id = '100000004'")" t; }
-needs_password() { is "$(sql "SELECT password_hash IS NULL AND totp_since IS NULL FROM users WHERE username = 'lostapp'")" t && ! journey login lostapp 2; }
-token_has_ended() { is "$(sql "SELECT revoked_at IS NOT NULL FROM api_tokens WHERE name = '$1'")" t; }
-suspended_token_is_refused() { token_has_ended Directory && ! journey token; }
-one_code_used() { is "$(sql "SELECT count(*) FROM recovery_codes r JOIN users u ON u.id = r.user_id WHERE username = 'factor'")" "$((codes_before - 1))"; }
-device_passwords_are_newer() { is "$(sql "SELECT string_agg(owner || ' ' || (sealed = 'newer'), ', ') FROM sealed_secrets WHERE kind = 'book_entry'")" "$newer_password true"; }
-settings_are_stricter() { is "$(sql 'SELECT second_factor, shared FROM sign_in_settings, saved_password_settings')" 'administrators|f'; }
-numbers_printed() {
-    says 'disabled again: 3 accounts, 2 devices' && says 'newer password or second factor: 2' && says 'cannot be taken over: 2'
+holds() { is "$(sql "$1")" "$2"; }
+account_is_disabled() { holds "SELECT disabled_at IS NOT NULL FROM users WHERE username = '$1'" t && ! journey login "$1" "$2"; }
+device_is_disabled() { holds "SELECT disabled_at IS NOT NULL FROM devices WHERE rustdesk_id = '$1'" t; }
+account_is_reset() {
+    holds "SELECT num_nonnulls(password_hash, provider_id, subject, totp_since, email) + (SELECT count(*) FROM sealed_secrets WHERE kind = 'totp' AND owner = u.id)
+        FROM users u WHERE username = '$1'" 0 && ! journey login "$1" 2
 }
-suspended_account() { # check or broken
-    "$1" 'an account that the directory suspended after the backup is disabled' account_is_disabled suspended 4
-    "$1" 'the API token of the suspended account does not work' suspended_token_is_refused
+nothing_newer() {
+    holds "SELECT (SELECT count(*) FROM users WHERE username = 'newpass' AND password_hash = $(user leaver | sed 's/SELECT id/SELECT password_hash/'))
+        + (SELECT count(*) FROM users WHERE provider_id IS NOT NULL) + (SELECT count(*) FROM devices WHERE public_key = 'newer')
+        + (SELECT count(*) FROM sealed_secrets WHERE sealed = 'newer')" 0
 }
-carried_over() { # check or broken
-    "$1" 'an account that was disabled after the backup stays disabled' account_is_disabled leaver 3
+numbers_printed() { says 'let them in: 3 accounts, 3 devices' && says 'factor changed: 4'; }
+access_is_lost() { # check or broken
+    "$1" 'an account that was disabled after the backup is disabled' account_is_disabled leaver 3
     "$1" 'an account that is missing in the replaced database is disabled' account_is_disabled deleted 2
-    "$1" 'a device that was disabled after the backup stays disabled' device_is_disabled 100000002
+    "$1" 'an account that the directory suspended after the backup is disabled' account_is_disabled suspended 4
+    "$1" 'an account with a newer password is reset' account_is_reset newpass
+    "$1" 'an account that moved to a provider is reset' account_is_reset moved
+    "$1" 'an account with a newer second factor is reset' account_is_reset newapp
+    "$1" 'a former administrator is none' holds "SELECT is_admin FROM users WHERE username = 'demoted'" f
+    "$1" 'a device that was disabled after the backup is disabled' device_is_disabled 100000002
     "$1" 'a device that is missing in the replaced database is disabled' device_is_disabled 100000003
-    "$1" 'a newer device key stays' device_key_is_newer
-    "$1" 'a newer password stays' password_is_newer
-    "$1" 'a newer second factor stays' journey secret newapp
-    "$1" 'an account needs a new password when its second factor cannot be taken over' needs_password
-    suspended_account "$1"
+    "$1" 'a device with a newer key is disabled' device_is_disabled 100000004
+    "$1" 'a device that left its group is in none' holds "SELECT string_agg(rustdesk_id, ' ') FROM devices WHERE device_group_id IS NOT NULL" 100000001
+    "$1" 'only a saved device password that did not change is left' holds "SELECT string_agg(owner::text, ' ') FROM sealed_secrets WHERE kind = 'book_entry'" "$(id c)"
+    "$1" 'only a member that stayed is in the group' holds "SELECT string_agg(username, ' ') FROM user_group_members JOIN users ON id = user_id" leaver
+    "$1" 'only an administrator right that stayed is left' holds "SELECT string_agg(username, ' ') FROM admin_rights JOIN users ON id = user_id" leaver
+    "$1" 'only access to a device group that stayed is left' holds "SELECT string_agg(device_group_id::text, ' ') FROM device_group_access" "$(id 3)"
+    "$1" 'only a share that did not change is left' holds "SELECT string_agg(id::text, ' ') FROM address_book_shares" "$(id 6)"
+    "$1" 'a shared book has its present owner' holds "SELECT username FROM address_books b JOIN users u ON u.id = b.owner_id WHERE b.id = '$(id 5)'" newpass
+    "$1" 'only a group of a provider that stayed is left' holds "SELECT string_agg(name, ' ') FROM provider_groups" kept
+    "$1" 'members do not see each other any more' holds 'SELECT members_visible FROM user_groups' f
+    "$1" 'a control role forbids what either database forbids' holds "SELECT forbidden @> '{audio,file}' FROM control_roles WHERE id = '$(id 2)'" t
+    "$1" 'a provider does not accept new accounts any more' holds 'SELECT sign_up OR checks_factor FROM identity_providers' f
+    "$1" 'the stricter settings hold' holds 'SELECT second_factor, shared FROM sign_in_settings, saved_password_settings' 'administrators|f'
     "$1" 'the numbers of these accounts and devices are printed' numbers_printed
-    "$1" 'an API token that was revoked after the backup stays revoked' token_has_ended Test
-    "$1" 'a recovery code that was used after the backup stays used' one_code_used
-    "$1" 'a saved device password that was removed stays removed, and a newer one stays' device_passwords_are_newer
-    "$1" 'the stricter settings for second factors and saved passwords stay' settings_are_stricter
+    "$1" 'all sessions, API tokens and codes have ended' access_ended
 }
 # Copies of the scripts without one step, to show that the checks notice it.
 without() { # name, with the sed script on the input
@@ -343,33 +396,24 @@ without() { # name, with the sed script on the input
     ! cmp -s deploy/restore.sh "$work/$1/restore.sh" || { echo "FAIL the step is not in restore.sh: $1"; exit 1; }
 }
 replace_without() { check "a restore without the step: $1" run_script "$work/$1/restore.sh" --installation "$site" --backup "$saved" --sealing-key "$key" --replace; }
-without carrying-over <<'END'
+without losing-access <<'END'
 s/^if \[ -n "\$known" \]; then$/if false; then/
 s/^    in_database "\$END_ACCESS".*/    :/
-END
-without suspended-accounts <<'END'
-/^INSERT INTO gone_users .*absent_since/d
-/^UPDATE api_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND user_id IN/d
 END
 without last-administrator <<'END'
 s/^        fail 'no administrator could sign in.*/        :/
 END
 
 change_after_backup
-replace_without carrying-over
-carried_over broken
+replace_without losing-access
+access_is_lost broken
 broken 'the warning of an empty environment, when a database was replaced' says "$UNKNOWN"
 change_after_backup
-replace_without suspended-accounts
-disabled_mark() { is "$(sql "SELECT disabled_at IS NOT NULL FROM users WHERE username = 'suspended'")" t; }
-broken 'the suspended account is disabled' disabled_mark
-broken 'the API token of the suspended account does not work' suspended_token_is_refused
-# The last restore took over what was newer. This one brings back the state of the backup.
-replace_without carrying-over
-change_after_backup
 check 'an installation in use is replaced with --replace' restore --backup "$saved" --sealing-key "$key" --replace
-check 'all sessions have ended' is "$(sql 'SELECT count(*) FROM sessions')" 0
-carried_over check
+access_is_lost check
+check 'no newer secret came into the restored database' nothing_newer
+sql "UPDATE devices SET public_key = 'newer' WHERE rustdesk_id = '100000004'"
+broken 'a newer secret in the restored database' nothing_newer
 # So that the administrator can sign in with only a password again.
 sql "UPDATE sign_in_settings SET second_factor = 'nobody'"
 check 'the public key of the server is the same after the replacement' same_server_key
@@ -408,6 +452,10 @@ is_first_version() {
         sudo grep -qxF "PROTEODESK_MANAGEMENT_IMAGE=$image:current" "$site/images.env"
 }
 broken 'the database has the version of the backup' is_first_version
+# A database that cannot be read must not let anybody in.
+sql 'ALTER TABLE admin_rights RENAME TO unreadable'
+check 'a replaced database that cannot be read stops the restore' refused 'cannot read from the replaced database' restore --backup "$saved" --sealing-key "$key" --replace
+sql 'ALTER TABLE unreadable RENAME TO admin_rights'
 check 'the backup recovers the interrupted migration' restore --backup "$saved" --sealing-key "$key" --replace
 check 'the database has the version of the backup' is_first_version
 works 'after the interrupted migration'

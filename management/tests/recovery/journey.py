@@ -22,14 +22,14 @@ from seed import totp
 
 FACTOR = "factor"
 # What happens to each after the backup is in run.sh. Each starts with the password of this number.
-PEOPLE = {FACTOR: 2, "leaver": 3, "deleted": 2, "newpass": 2, "newapp": 2, "lostapp": 2}
+PEOPLE = {FACTOR: 2, "leaver": 3, "deleted": 2, "newpass": 2, "newapp": 2, "moved": 2, "demoted": 2}
 
 
 def account(name: str, number: int) -> dict:
     return {"username": name, "password": f"synthetic password {number}"}
 
 
-OTHER_DEVICES = {"disabled-device": "100000002", "deleted-device": "100000003", "rekeyed-device": "100000004"}
+OTHER_DEVICES = {"disabled-device": "100000002", "deleted-device": "100000003", "rekeyed-device": "100000004", "regrouped-device": "100000005"}
 SUSPENDED = account("suspended", 4)
 
 
@@ -66,8 +66,11 @@ def new_token(name: str, csrf: dict[str, str]) -> str:
 
 def deploy(folder: pathlib.Path, name: str, number: str, token: str) -> tuple[int, dict]:
     der = subprocess.check_output(["openssl", "pkey", "-in", folder / name, "-pubout", "-outform", "DER"])
-    machine = {"id": number, "uuid": f"synthetic {name}", "pk": base64.b64encode(der[DER_PREFIX_BYTES:]).decode()}
-    return call("/api/devices/deploy", body(machine), {"Authorization": f"Bearer {token}"})
+    machine = {"id": number, "uuid": f"synthetic-{name}", "pk": base64.b64encode(der[DER_PREFIX_BYTES:]).decode()}
+    status, answer = call("/api/devices/deploy", body(machine), {"Authorization": f"Bearer {token}"})
+    if status == 200 and answer != {"result": "OK"}:
+        raise SystemExit(f"enrollment: {answer}")
+    return status, answer
 
 
 def prepare(folder: pathlib.Path, code: str) -> None:
