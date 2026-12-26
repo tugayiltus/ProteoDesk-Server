@@ -95,6 +95,7 @@ pub trait Installation: Send + Sync + 'static {
     /// The number of the last database migration.
     fn migration(&self) -> impl Future<Output = anyhow::Result<i64>> + Send;
     fn check_space(&self, backups: &Path) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Stops what writes data, until the next replacement, and copies everything into the folder.
     fn back_up(&self, folder: &Path) -> impl Future<Output = anyhow::Result<()>> + Send;
     /// Restores the backup into a database that is removed again, and tells its last migration.
     fn test_backup(&self, folder: &Path) -> impl Future<Output = anyhow::Result<i64>> + Send;
@@ -111,9 +112,9 @@ pub trait Installation: Send + Sync + 'static {
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     CheckSpace,
+    Fetch,
     BackUp,
     TestBackup,
-    Fetch,
     Replace,
     CheckHealth,
     GoBack,
@@ -342,22 +343,22 @@ impl<I: Installation> Helper<I> {
         let backup = self.backup(run);
         fs::create_dir_all(&backup).await.context("cannot write the backup")?;
         self.installation.check_space(&backup).await?;
+        self.enter(run, Step::Fetch).await?;
+        self.installation.fetch(images).await?;
         self.enter(run, Step::BackUp).await?;
         self.installation.back_up(&backup).await?;
         self.enter(run, Step::TestBackup).await?;
         anyhow::ensure!(self.installation.test_backup(&backup).await? == run.migration, "the backup is not complete");
-        self.enter(run, Step::Fetch).await?;
-        self.installation.fetch(images).await?;
         self.enter(run, Step::Replace).await?;
         self.installation.replace(images).await?;
         self.enter(run, Step::CheckHealth).await?;
         self.installation.check_health().await
     }
 
-    /// Ends an update that did not work. From the replacement on, the version from before has to come back.
+    /// Ends an update that did not work. From the backup on, the version from before has to start again.
     async fn end(&self, run: &mut Run, reason: &str) -> anyhow::Result<()> {
         run.reason = Some(reason.to_owned());
-        if run.step < Step::Replace {
+        if run.step < Step::BackUp {
             return self.finish(run, Outcome::Failed).await;
         }
         self.enter(run, Step::GoBack).await?;

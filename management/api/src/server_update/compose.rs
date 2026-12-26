@@ -19,6 +19,7 @@ const DUMP: &str = "database.dump";
 /// The parts of the installation that the helper needs by name.
 const DATABASE: &str = "database";
 const MANAGEMENT: &str = "management";
+const RENDEZVOUS: &str = "hbbs";
 
 const COMMAND_LIMIT: Duration = Duration::from_secs(30 * 60);
 const HEALTHY_WITHIN_SECONDS: &str = "300";
@@ -131,6 +132,8 @@ impl Installation for Compose {
     }
 
     async fn back_up(&self, folder: &Path) -> anyhow::Result<()> {
+        // What is written after the backup would be lost on the way back.
+        run(&mut self.compose(&["stop", MANAGEMENT, RENDEZVOUS])).await?;
         for name in SAVED {
             let file = self.folder.join(name);
             if file.exists() {
