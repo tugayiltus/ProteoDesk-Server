@@ -76,6 +76,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: sessions
+            command: ./cases.sh direct relay restart wrong-password wrong-key offline no-internet
+          - name: sessions-changed-hbbs
+            command: LAB_HBBS=1 ./cases.sh direct relay restart wrong-password wrong-key offline no-internet
+          - name: relay-regions
+            command: LAB_HBBS=1 LAB_RELAYS=1 ./cases.sh relay-regions
+          - name: enrollment
+            command: ./management.sh python3 enroll.py
+          - name: second-factor
+            command: ./management.sh python3 second_factor.py app && ./management.sh python3 second_factor.py email
+          - name: keycloak
+            command: ./management.sh python3 keycloak.py
+          - name: directory
+            command: ./management.sh python3 directory.py
+          - name: saved-password
+            command: ./management.sh python3 saved_password.py
+          - name: admission
+            command: ./management.sh python3 admission.py
+          - name: strategy
+            built: client
+            command: ./management.sh python3 strategy.py
+          - name: logs
+            built: client
+            command: ./management.sh python3 logs.py
+          - name: device-id
+            built: client
+            command: ./management.sh python3 device_id.py
           # Mixed versions. The checks above cover a stock client on the servers of this repository.
           - name: built-client
             built: client
@@ -89,12 +116,6 @@ jobs:
           - name: previous-servers
             built: client
             command: ./previous-server.sh sh -c 'python3 strategy.py && python3 admission.py owner refused password disabled reconnect together managed'
-          # Temporary: every new kind of check has to fail here, because its condition is taken away.
-          - name: red-relay
-            command: sed -i 's/recreate_hbbs Y; before/recreate_hbbs N; before/' cases.sh && ./cases.sh relay
-          - name: red-upgrade
-            built: client
-            command: cp /bin/false target/client/rustdesk && ./management.sh python3 admission.py upgrade
     env:
       LAB_OUT: ${{ github.workspace }}/management/tests/lab/target/results
       PICTURES: ${{ github.workspace }}/management/tests/lab/target/results
