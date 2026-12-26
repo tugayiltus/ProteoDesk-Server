@@ -115,7 +115,7 @@ function PolicyForm({ target, policy, optional }: FormProps) {
           ))}
         </Select>
       )}
-      {mode === "scheduled" && <Window draft={draft} change={change} />}
+      {mode === "scheduled" && <WindowFields window={draft} zone=" (UTC)" change={change} />}
       {mode === "staged" && <Stages draft={draft} change={change} />}
       {mode === "pinned" && (
         <Field
@@ -140,35 +140,39 @@ function PolicyForm({ target, policy, optional }: FormProps) {
 
 type PartProps = { draft: Draft; change: (part: Partial<Draft>) => void };
 
-function Window({ draft, change }: PartProps) {
+type WindowTimes = Pick<Draft, "days" | "from" | "to">;
+type WindowProps = { window: WindowTimes; zone?: string; change: (part: Partial<WindowTimes>) => void };
+
+/** The days and times of a window. The zone is a part of the labels. */
+export function WindowFields({ window, zone = "", change }: WindowProps) {
   return (
     <>
       <fieldset className="grid gap-2">
         <legend className="mb-2 text-sm font-medium">Days on which the window starts</legend>
         {DAYS.map((name, index) => {
           const day = index + 1;
-          const others = draft.days.filter((other) => other !== day);
+          const others = window.days.filter((other) => other !== day);
           return (
             <Check
               key={name}
               label={name}
-              checked={draft.days.includes(day)}
+              checked={window.days.includes(day)}
               onChange={(checked) => change({ days: checked ? [...others, day].sort() : others })}
             />
           );
         })}
       </fieldset>
       <Field
-        label="From (UTC)"
+        label={`From${zone}`}
         type="time"
-        value={draft.from}
+        value={window.from}
         onChange={({ target }) => change({ from: target.value })}
       />
       <Field
-        label="To (UTC)"
+        label={`To${zone}`}
         type="time"
         hint="An earlier time than the start means the next day."
-        value={draft.to}
+        value={window.to}
         onChange={({ target }) => change({ to: target.value })}
       />
     </>

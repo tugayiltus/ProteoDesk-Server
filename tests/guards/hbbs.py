@@ -1,4 +1,4 @@
-"""The guards of hbbs. The unit tests, tests/admission.rs and tests/relay_regions.rs must catch all of them."""
+"""The guards of hbbs. The unit tests, tests/admission.rs, tests/outbound.rs and tests/relay_regions.rs must catch all of them."""
 
 ADMISSION, REGIONS, SERVICE = "admission.rs", "relay_regions.rs", "rendezvous_server.rs"
 
@@ -56,4 +56,13 @@ MUTANTS = {
     "regions: empty region accepted": (REGIONS, "if own.is_empty() || relays.is_empty() {", "if false {"),
     "regions: wrong file does not stop the start": (SERVICE, "RelayRegions::load(&regions_file, &relays)?", "RelayRegions::load(&regions_file, &relays).unwrap_or_default()"),
     "regions: reload has no effect": (SERVICE, "self.tx.send(Data::RelayRegions(regions)).ok();", ""),
+    "outbound: asks for a new version": (
+        "main.rs",
+        "    RendezvousServer::start_with_bind(",
+        """    std::thread::spawn(|| {
+        let runtime = hbb_common::tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(reqwest::get("https://api.example.com/version/latest")).ok();
+    });
+    RendezvousServer::start_with_bind(""",
+    ),
 }

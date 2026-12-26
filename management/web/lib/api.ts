@@ -247,6 +247,11 @@ const SERVER_STATUS = z.discriminatedUnion("helper", [
   z.object({ helper: z.literal(false) }),
   z.object({ helper: z.literal(true), version: z.string(), run: SERVER_RUN.nullable() }),
 ]);
+/** The days count from Monday as 1. The times are those of the time zone. */
+const SERVER_WINDOW = z.object({
+  window: z.object({ days: z.array(z.number()), from: z.string(), to: z.string(), time_zone: z.string() }).nullable(),
+  open: z.boolean(),
+});
 const SERVER_PLAN = z.object({ version: z.string(), lasting_changes: z.boolean() });
 const UPDATE_RESULT = z.object({
   rustdesk_id: z.string(),
@@ -405,6 +410,7 @@ export type InstalledFilter = Record<"device" | "os" | "version" | "device_group
 export type Release = z.infer<typeof RELEASE>;
 export type ServerRun = z.infer<typeof SERVER_RUN>;
 export type ServerPlan = z.infer<typeof SERVER_PLAN>;
+export type ServerWindow = z.infer<typeof SERVER_WINDOW>["window"];
 /** Resuming also forgets the failures, so that these devices try again. */
 export type ReleaseChange = { approved: boolean } | { paused: boolean };
 export type Page<T> = { total: number; items: T[] };
@@ -638,8 +644,11 @@ export const api = {
   serverStatus: async () => SERVER_STATUS.parse(await call("GET", "/updates/server")),
   checkServerUpdate: async (version: string) =>
     SERVER_PLAN.parse(await call("POST", "/updates/server/check", { version })),
-  updateServer: (version: string, accept_lasting_changes: boolean) =>
-    call("POST", "/updates/server", { version, accept_lasting_changes }),
+  /** The reason is only for an update outside of the maintenance window. */
+  updateServer: (version: string, accept_lasting_changes: boolean, outside_window?: string) =>
+    call("POST", "/updates/server", { version, accept_lasting_changes, outside_window }),
+  serverWindow: async () => SERVER_WINDOW.parse(await call("GET", "/updates/server/window")),
+  setServerWindow: (window: ServerWindow) => call("PUT", "/updates/server/window", { window }),
   recoverServer: (id: string) => call("POST", "/updates/server/recover", { id }),
   addRelease: (version: string) => call("POST", "/updates/releases", { version }),
   /** Withdraws the releases that the bundle in the update folder no longer names. */
