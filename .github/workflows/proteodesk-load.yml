@@ -1,0 +1,169 @@
+name: proteodesk-load
+
+# The load of 1,000 synthetic devices on the management service, and sessions through hbbr. Wrong answers fail the
+# run. Times are only reported, because the machines of GitHub are shared.
+on:
+  schedule:
+    - cron: "30 4 * * 0"
+  workflow_dispatch:
+  pull_request:
+    branches: [proteodesk/develop]
+    paths:
+      - management/tests/load/**
+      - .github/workflows/proteodesk-load.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            management/tests/load/target
+            management/api/target
+            target
+          key: load-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'management/api/Cargo.lock', 'management/tests/load/Cargo.lock') }}
+      - name: Check the program
+        working-directory: management/tests/load
+        run: |
+          cargo fmt --check
+          cargo clippy --locked -- -D warnings
+          cargo build --locked --release
+      - name: Build what is measured
+        run: |
+          (cd management/api && cargo build --locked --release)
+          cargo build --locked --release -p hbbs --bin hbbr
+          mkdir binaries
+          cp management/tests/load/target/release/proteodesk-load management/api/target/release/proteodesk-management target/release/hbbr binaries
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries
+          path: binaries
+          retention-days: 1
+
+  load:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [service-1, service-2, service-3, relay-1]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: binaries
+      - env:
+          RUN: ${{ matrix.run }}
+          LOAD_SECONDS: ${{ startsWith(matrix.run, 'service') && 300 || 60 }}
+        run: |
+          chmod +x binaries/*
+          mkdir reports
+          echo "- $RUN: ubuntu-24.04 runner of GitHub, $(nproc) CPUs ($(lscpu | sed -n 's/^Model name: *//p')), $(free -m | awk '/^Mem:/ {print $2}') MiB of memory" | tee "reports/$RUN.machine"
+          management/tests/load/start.sh "${RUN%-*}" binaries "reports/$RUN.json" 2>&1 | tee "reports/$RUN.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-${{ matrix.run }}
+          path: reports
+
+  # Breaks something real in each run and expects that the program then fails for this reason, and only with its gate.
+  red:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: service
+            fault: decision
+            message: "wrong decision for role_forbids"
+          - kind: service
+            fault: device
+            message: "devices: lost device (1)"
+          - kind: service
+            fault: error
+            message: "heartbeat: connect ConnectionRefused"
+          - kind: relay
+            fault: relay
+            message: "picture of 10 KB: "
+    env:
+      LOAD_SECONDS: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: binaries
+      - env:
+          KIND: ${{ matrix.kind }}
+          FAULT: ${{ matrix.fault }}
+          MESSAGE: ${{ matrix.message }}
+        run: |
+          chmod +x binaries/*
+          mkdir reports
+          status=0
+          management/tests/load/start.sh "$KIND" binaries reports/red.json "$FAULT" >reports/red.log 2>&1 || status=$?
+          cat reports/red.log
+          test "$status" = 1
+          grep -F "GATE FAILED" reports/red.log | grep -F "$MESSAGE"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: red-${{ matrix.fault }}
+          path: reports
+
+  summary:
+    needs: load
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: binaries
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-*
+          path: reports
+          merge-multiple: true
+      - run: |
+          chmod +x binaries/proteodesk-load
+          { echo "## Load"; echo; cat reports/*.machine; binaries/proteodesk-load summary reports/*.json; } | tee summary.md
+          cat summary.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: summary
+          path: |
+            summary.md
+            reports
