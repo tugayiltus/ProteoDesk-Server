@@ -1,4 +1,4 @@
-# Replaces the stock hbbs of compose.yaml with the one built by build-hbbs.sh.
+# Replaces the stock hbbs and hbbr of compose.yaml with the ones built by build-hbbs.sh.
 # The two settings are passed on only when the calling shell has them, so the default is a server without admission.
 services:
   hbbs:
@@ -6,6 +6,10 @@ services:
     environment:
       PROTEODESK_ADMISSION_URL:
       PROTEODESK_ADMISSION_SECRET:
+
+  # The stock 1.1.16 loses a pair when both sides arrive at the same moment (fixed in #721).
+  hbbr:
+    volumes: ["./target/hbbs/hbbr:/usr/bin/hbbr:ro"]
 
   # Answers every question with "allowed, but no file transfer", which the real service never does for a file
   # transfer. This shows whether the device itself enforces the restriction.
