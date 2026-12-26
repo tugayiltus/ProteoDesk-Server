@@ -339,6 +339,11 @@ async fn only_the_device_itself_reports_a_result(pool: PgPool) {
     let body = json!({ "version": "1.5.5", "result": "installed" }).to_string();
     assert_eq!(lab.send("update-result", &key(2), &body).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(lab.root.get("/updates/results").await.body["total"], 0);
+
+    // An offer to another device does not count.
+    others(&pool, "1.5.5", 1, false, false).await;
+    assert_eq!(report(&lab, "1.5.5", "failed", "").await, StatusCode::NOT_FOUND);
+    assert_eq!(lab.root.get("/updates/results").await.body["total"], 1);
 }
 
 #[sqlx::test]
