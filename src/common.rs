@@ -1,6 +1,6 @@
 use clap::App;
 use hbb_common::{
-    anyhow::{Context, Result}, log, tokio, ResultType
+    anyhow::{Context, Result}, log, ResultType
 };
 use ini::Ini;
 use sodiumoxide::crypto::sign;
@@ -25,15 +25,29 @@ pub fn parse_bind_address(value: &str) -> Result<Option<IpAddr>> {
     }
 }
 
+/// How many new connections may wait until they are accepted. When more devices come back at once, for example after a
+/// restart, the system drops their connections and they try again a second later. `net.core.somaxconn` can lower it.
+const WAITING_CONNECTIONS: i32 = 4096;
+
 pub async fn listen_tcp(
     bind_addr: Option<IpAddr>,
     port: u16,
 ) -> ResultType<hbb_common::tokio::net::TcpListener> {
-    if let Some(bind_addr) = bind_addr {
-        hbb_common::tcp::new_listener(SocketAddr::new(bind_addr, port), true).await
+    let listener = if let Some(bind_addr) = bind_addr {
+        hbb_common::tcp::new_listener(SocketAddr::new(bind_addr, port), true).await?
     } else {
-        hbb_common::tcp::listen_any(port).await
+        hbb_common::tcp::listen_any(port).await?
+    };
+    // hbb_common always asks for 128. Listening again on the same socket only changes this number.
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the listener owns the descriptor and lives longer than the call.
+        if unsafe { hbb_common::libc::listen(listener.as_raw_fd(), WAITING_CONNECTIONS) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
     }
+    Ok(listener)
 }
 
 pub fn console_addr(bind_addr: Option<IpAddr>, port: u16) -> Option<SocketAddr> {
@@ -427,6 +441,7 @@ pub async fn listen_signal() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hbb_common::tokio;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
@@ -700,5 +715,17 @@ mod tests {
         gen_sk(0).unwrap();
         assert_eq!(fs::read(path).unwrap(), contents);
         std::env::set_current_dir(directory.path().parent().unwrap()).unwrap();
+    }
+
+    #[hbb_common::tokio::test]
+    async fn many_connections_can_wait_until_they_are_accepted() {
+        for bind_addr in [None, Some(IpAddr::V4(Ipv4Addr::LOCALHOST))] {
+            let listener = listen_tcp(bind_addr, 0).await.unwrap();
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port()));
+            let waiting: Vec<_> = (0..300)
+                .map(|_| std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(500)))
+                .collect();
+            assert_eq!(waiting.iter().filter(|connection| connection.is_err()).count(), 0);
+        }
     }
 }

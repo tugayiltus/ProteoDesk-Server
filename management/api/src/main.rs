@@ -1,6 +1,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 use std::env;
+use std::io;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -13,10 +14,13 @@ use proteodesk_management::{
     trust_mail_server, trust_providers,
 };
 use sqlx::PgPool;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket, lookup_host};
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:21114";
+/// How many new connections may wait until they are accepted. When more devices come back at once, for example after a
+/// restart, the system drops their connections and they try again a second later. `net.core.somaxconn` can lower it.
+const WAITING_CONNECTIONS: u32 = 4096;
 const USAGE: &str = "usage: proteodesk-management serve | setup-code | recover-admin USER-NAME | secrets-key | reseal-secrets";
 
 #[tokio::main]
@@ -104,12 +108,26 @@ async fn main() -> anyhow::Result<()> {
     if let Ok(proxy) = env::var("PROTEODESK_TRUSTED_PROXY") {
         app = behind_proxy(app, proxy.parse().context("PROTEODESK_TRUSTED_PROXY is not an IP address")?);
     }
-    let listener = TcpListener::bind(&listen).await.with_context(|| format!("cannot listen on {listen}"))?;
+    let listener = listen_on(&listen).await.with_context(|| format!("cannot listen on {listen}"))?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown())
         .await
         .context("server failed")
+}
+
+/// `TcpListener::bind` with a longer queue.
+async fn listen_on(address: &str) -> io::Result<TcpListener> {
+    let mut problem = io::Error::new(io::ErrorKind::InvalidInput, "the name has no address");
+    for address in lookup_host(address).await? {
+        let socket = if address.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+        socket.set_reuseaddr(true)?;
+        match socket.bind(address).and_then(|()| socket.listen(WAITING_CONNECTIONS)) {
+            Ok(listener) => return Ok(listener),
+            Err(error) => problem = error,
+        }
+    }
+    Err(problem)
 }
 
 async fn shutdown() {
@@ -127,5 +145,22 @@ async fn shutdown() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         () = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn many_connections_can_wait_until_they_are_accepted() -> anyhow::Result<()> {
+        let listener = listen_on("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let waiting: Vec<_> = (0..300).map(|_| TcpStream::connect_timeout(&address, Duration::from_millis(500))).collect();
+        assert_eq!(waiting.iter().filter(|connection| connection.is_err()).count(), 0);
+        Ok(())
     }
 }
