@@ -1,0 +1,29 @@
+name: proteodesk-recovery-test
+services:
+  database:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment: { POSTGRES_USER: desk, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}", POSTGRES_DB: desk }
+    volumes: ["database:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "desk"], interval: 1s, retries: 60 }
+  management:
+    image: ${PROTEODESK_MANAGEMENT_IMAGE:?}
+    environment:
+      DATABASE_URL: postgres://desk:${POSTGRES_PASSWORD:?}@database/desk
+      PROTEODESK_LISTEN: 0.0.0.0:21114
+      PROTEODESK_PUBLIC_ADDRESS: https://desk.example.test
+      PROTEODESK_SECRETS_KEY_FILE: /keys/secrets.key
+      PROTEODESK_SERVICE_SECRET: ${PROTEODESK_SERVICE_SECRET:?}
+    volumes: ["./keys:/keys:ro"]
+    ports: ["127.0.0.1:21114:21114"]
+    depends_on: { database: { condition: service_healthy } }
+  hbbs:
+    image: ${PROTEODESK_HBBS_IMAGE:?}
+    command: ["hbbs", "-r", "hbbr:21117", "-k", "_"]
+    volumes: ["./data:/root"]
+  hbbr:
+    image: ${PROTEODESK_HBBR_IMAGE:?}
+    command: ["hbbr", "-k", "_"]
+    volumes: ["./data:/root"]
+    depends_on: [hbbs]
+volumes:
+  database:

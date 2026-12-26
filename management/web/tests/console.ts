@@ -6,7 +6,7 @@ import { test as base, expect, type APIRequestContext, type Page } from "@playwr
 export { expect };
 export const ADMIN = { username: "root", password: "synthetic root password" };
 
-/** Fails a test when the browser reports a script error or something the security policy blocked. */
+/** Fails a test when the browser reports a script error or something the security policy blocked, or asks another computer. */
 export const test = base.extend<{ problems: string[] }>({
   problems: [
     async ({ page }, use) => {
@@ -17,6 +17,11 @@ export const test = base.extend<{ problems: string[] }>({
         if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) {
           problems.push(message.text());
         }
+      });
+      page.on("request", (request) => {
+        // Everything has to work without internet. The test provider for signing in also runs on localhost.
+        const { protocol, hostname } = new URL(request.url());
+        if (protocol.startsWith("http") && hostname !== "localhost") problems.push(`Request to ${request.url()}`);
       });
       await use(problems);
       expect(problems).toEqual([]);
