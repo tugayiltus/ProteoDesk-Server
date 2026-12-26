@@ -58,11 +58,11 @@ jobs:
           cargo build --locked --release -p hbbs --bin hbbr
           mkdir binaries
           cp management/tests/load/target/release/proteodesk-load management/api/target/release/proteodesk-management target/release/hbbr binaries
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Not as an artifact, which everybody could download.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: binaries
           path: binaries
-          retention-days: 1
+          key: load-programs-${{ github.run_id }}
 
   load:
     needs: build
@@ -76,15 +76,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: binaries
           path: binaries
+          key: load-programs-${{ github.run_id }}
+          fail-on-cache-miss: true
       - env:
           RUN: ${{ matrix.run }}
           LOAD_SECONDS: ${{ startsWith(matrix.run, 'service') && 300 || 60 }}
         run: |
-          chmod +x binaries/*
           mkdir reports
           echo "- $RUN: ubuntu-24.04 runner of GitHub, $(nproc) CPUs ($(lscpu | sed -n 's/^Model name: *//p')), $(free -m | awk '/^Mem:/ {print $2}') MiB of memory" | tee "reports/$RUN.machine"
           management/tests/load/start.sh "${RUN%-*}" binaries "reports/$RUN.json" 2>&1 | tee "reports/$RUN.log"
@@ -121,16 +121,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: binaries
           path: binaries
+          key: load-programs-${{ github.run_id }}
+          fail-on-cache-miss: true
       - env:
           KIND: ${{ matrix.kind }}
           FAULT: ${{ matrix.fault }}
           MESSAGE: ${{ matrix.message }}
         run: |
-          chmod +x binaries/*
           mkdir reports
           status=0
           management/tests/load/start.sh "$KIND" binaries reports/red.json "$FAULT" >reports/red.log 2>&1 || status=$?
@@ -148,17 +148,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: binaries
           path: binaries
+          key: load-programs-${{ github.run_id }}
+          fail-on-cache-miss: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: report-*
           path: reports
           merge-multiple: true
       - run: |
-          chmod +x binaries/proteodesk-load
           { echo "## Load"; echo; cat reports/*.machine; binaries/proteodesk-load summary reports/*.json; } | tee summary.md
           cat summary.md >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
