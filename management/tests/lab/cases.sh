@@ -61,12 +61,15 @@ type_marker() { # prints session | none
 path_type() { ui_log | grep -oE '(TCP punch|Relay|UDP|IPv6|WebRTC|Local)[A-Za-z ]* secure_connection ok' | tail -1 || true; }
 shot() { in_controller import -window root /tmp/case.png && compose cp "controller:/tmp/case.png" "$OUT/$1.png" >/dev/null 2>&1; }
 recreate_hbbs() { LAB_ALWAYS_USE_RELAY="$1" compose up -d --no-build --no-deps hbbs >/dev/null 2>&1; }
-# A refusal means: no login on the target, with the reason shown by the client.
-refusal() { # name password
-  local before after result=refused
-  before="$(video_starts)"; launch "$2"; sleep 10; shot "$1"; after="$(video_starts)"
+# The client only draws some reasons and does not log them, so the picture is read as well.
+shown() { ui_log; in_controller sh -c 'import -window root -resize 300% png:- | tesseract stdin stdout' || true; }
+# A refusal means: no login on the target, and the client gives the expected reason. No login alone can have any reason.
+refusal() { # name password reason
+  local before after reason result=refused
+  before="$(video_starts)"; launch "$2"; sleep 10; shot "$1"; reason="$(shown)"; after="$(video_starts)"
+  grep -qiF "$3" <<<"$reason" || result="refused without the reason"
   [ "$before" = "$after" ] || result=session
-  report "$1" refused "$result" "$(ui_log | grep -iE 'mismatch|offline|wrong|Connection closed' | tail -1 | sed -E 's/.*\] //' | cut -c1-140)"
+  report "$1" refused "$result" "expected reason: $3; given: $(grep -iE 'mismatch|offline|wrong|Connection closed' <<<"$reason" | tail -1 | sed -E 's/.*\] //' | cut -c1-140)"
 }
 
 case_direct() { connect "$PASSWORD"; local r; r=$(type_marker); shot direct; report direct session "$r" "$(path_type); $WAITED"; }
@@ -74,11 +77,11 @@ case_relay() {
   recreate_hbbs Y; connect "$PASSWORD"; local r; r=$(type_marker); shot relay
   report relay session "$r" "$(path_type); $WAITED; hbbr: $(compose logs --since 90s hbbr | grep -ciE 'pair|relay') lines"
 }
-case_wrong-password() { refusal wrong-password wrong-password; }
+case_wrong-password() { refusal wrong-password wrong-password 'Wrong password'; }
 case_wrong-key() {
   local key; key="$(in_controller rustdesk --option key | tail -1)"
   in_controller rustdesk --option key "$WRONG_KEY"; sleep 1
-  refusal wrong-key "$PASSWORD"
+  refusal wrong-key "$PASSWORD" 'Key mismatch'
   in_controller rustdesk --option key "$key"
 }
 case_restart() { recreate_hbbs N; compose restart hbbs hbbr >/dev/null 2>&1; connect "$PASSWORD"; local r; r=$(type_marker); shot server-restart; report server-restart session "$r" "$(path_type); $WAITED"; }
