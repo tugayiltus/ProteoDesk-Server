@@ -21,6 +21,7 @@ TEXTS = [
 
 CREDIT = "credit to the original project"
 STOCK = "statement about stock clients or servers"
+LAB = "test with stock clients or servers: their names, files and commands"
 MIGRATION = "migration that has already run, never edited"
 
 # Number of the other mentions in a file. A different number is an error, so that the list stays true.
@@ -40,19 +41,37 @@ PLACES = {
     "management/contracts/compatibility.md": (1, STOCK),
     "management/contracts/device-api.yaml": (3, "contract between client and service"),
     "management/contracts/internal-api.yaml": (1, "contract between hbbs and service"),
+    "management/tests/installation/clients.yaml": (1, LAB),
+    "management/tests/installation/journey.py": (6, LAB),
+    "management/tests/lab/README.md": (1, LAB),
+    "management/tests/lab/admission.py": (22, LAB),
+    "management/tests/lab/build-client.sh": (4, LAB),
+    "management/tests/lab/cases.sh": (9, LAB),
+    "management/tests/lab/client-built.Dockerfile": (6, LAB),
+    "management/tests/lab/client-entrypoint.sh": (1, LAB),
+    "management/tests/lab/client.Dockerfile": (5, LAB),
+    "management/tests/lab/compose.yaml": (2, LAB),
+    "management/tests/lab/configure.sh": (7, LAB),
+    "management/tests/lab/device_id.py": (4, LAB),
+    "management/tests/lab/directory.py": (2, LAB),
+    "management/tests/lab/enroll.py": (12, LAB),
+    "management/tests/lab/keycloak.py": (3, LAB),
+    "management/tests/lab/lab.sh": (5, LAB),
+    "management/tests/lab/logs.py": (5, LAB),
+    "management/tests/lab/management.sh": (1, LAB),
+    "management/tests/lab/saved_password.py": (13, LAB),
+    "management/tests/lab/second_factor.py": (2, LAB),
+    "management/tests/lab/strategy.py": (7, LAB),
     "management/web/app/invite/page.tsx": (1, STOCK),
     "src/common.rs": (2, CREDIT),
 }
 
 # Open: files that other branches change now. They are looked at later, then this group goes away.
 OPEN = [
-    "management/deploy/*",
-    "management/tests/installation/*",
-    "management/tests/lab/*",
+    "management/deploy/oss-*.sh",
     "management/tests/migration/*",
     "management/tests/recovery/*",
     "management/tests/standalone/*",
-    ".github/workflows/proteodesk-installation.yml",
     ".github/workflows/proteodesk-migration.yml",
     "management/api/src/import.rs",
     "management/api/src/lib.rs",

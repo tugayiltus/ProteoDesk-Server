@@ -7,7 +7,7 @@
 | Tested | Stock RustDesk server 1.1.16 containers with stock client 1.5.5, Linux arm64, on an isolated network. Management API and console: macOS arm64 and Linux with PostgreSQL 17 and Caddy 2. Relay regions, the update helper, backup and restore: containers on Linux |
 | Last verified | 2026-12-26 |
 
-This repository starts from the RustDesk server source. It holds the ID server `hbbs`, the relay server `hbbr`, the management API and the web console. All of them can be built from source. There is no ProteoDesk installer yet.
+This repository starts from the RustDesk server source. It holds the ID server `hbbs`, the relay server `hbbr`, the management API and the web console. All of them can be built from source. The [installation guide](../../../management/deploy/README.md) builds them and starts them on one Linux computer with Docker Compose. There are no ready packages or images yet.
 
 ## Run the stock servers for a test
 
