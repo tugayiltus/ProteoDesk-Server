@@ -22,6 +22,7 @@ mod mail;
 mod notes;
 mod openid;
 mod providers;
+pub mod releases;
 pub mod retention;
 mod saved_passwords;
 mod second_factor;
@@ -114,6 +115,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/device-groups/{id}/update-policy", get(updates::of_group).put(updates::set_for_group))
         .route("/devices/{id}/update-policy", get(updates::of_device).put(updates::set_for_device))
         .route("/updates/expected", get(updates::expected).put(updates::expect))
+        .route("/updates/releases", get(releases::list).post(releases::import))
         .route("/updates/devices", get(updates::installed))
         .route("/updates/versions", get(updates::versions))
         .route("/updates/history", get(events::list::<updates::VersionRow>))
@@ -227,6 +229,11 @@ pub fn accept_devices(router: Router, address: &str) -> anyhow::Result<Router> {
         "the public address must be https:// and a host in lower case, without a path or final slash"
     );
     Ok(router.layer(Extension(device_proof::PublicAddress(address.to_owned()))))
+}
+
+/// Takes releases from this folder and checks them against this root of trust (ADR-0023).
+pub fn keep_releases(router: Router, source: releases::Source) -> Router {
+    router.layer(Extension(Arc::new(source)))
 }
 
 /// Uses the client address that a trusted proxy reports in the last X-Forwarded-For entry.

@@ -266,6 +266,29 @@ DISCONNECT_MUTANTS = {
     "disconnect: report of another device": ("disconnects.rs", "AND s.id = o.session_id AND c.device_id = $1", "AND s.id = o.session_id AND $1::uuid IS NOT NULL"),
     "disconnect: no hint": ("devices.rs", "disconnects::waiting(&pool, &beat.id, &beat.uuid).await?", "false"),
 }
+RELEASE_MUTANTS = {
+    "release: revoked key": ("releases.rs", "if root_version(&self.root)? > root_version(&kept)? {", "if root_version(&self.root)? > 0 && kept.len() > 1 {"),
+    "release: old metadata": ("releases.rs", "\n            .datastore(self.folder.join(TRUSTED))", ""),
+    "release: format": ("releases.rs", "self.format == FORMAT\n            && ", ""),
+    "release: product": ("releases.rs", "\n            && self.product == PRODUCT", ""),
+    "release: other version inside": ("releases.rs", "\n            && self.version == version", ""),
+    "release: wrong lowest version": ("releases.rs", "\n            && is_version(&self.updates_from)", ""),
+    "release: wrong component version": ("releases.rs", "\n            && self.components.values().all(|version| is_version(version))", ""),
+    "release: file outside the folder": ("releases.rs", "is_file_name(&package.file)", "!package.file.is_empty()"),
+    "release: hidden file": ("releases.rs", "name.starts_with(|first: char| first.is_ascii_alphanumeric())", "!name.is_empty()"),
+    "release: no architecture": ("releases.rs", "!package.architecture.is_empty()", "true"),
+    "release: wrong kind of package": ("releases.rs", 'package.file.ends_with(&format!(".{}", package.kind))', "true"),
+    "release: image without a name": ("releases.rs", "!image.name.is_empty() && ", ""),
+    "release: image without a digest": ("releases.rs", " && is_digest(&image.digest)", ""),
+    "release: digest in upper case": ("releases.rs", "matches!(byte, b'0'..=b'9' | b'a'..=b'f')", "byte.is_ascii_hexdigit()"),
+    "release: wrong version text": ("releases.rs", "if !is_version(&version) {", "if version.is_empty() {"),
+    "release: taken twice": ("releases.rs", "if is_known(&pool, &version).await? {", "if is_known(&pool, &version).await? && version.is_empty() {"),
+    "release: refusal without a record": ("releases.rs", "audit::record(&mut *pool.acquire().await?, event).await?;", "let _ = event;"),
+    "release: addition without a record": ("releases.rs", "audit::record(&mut transaction, event).await?;", "let _ = event;"),
+    "release: import by group administrators": ("releases.rs", "pub async fn import(admin: Admin,", "pub async fn import(admin: crate::sessions::Staff,", "async fn keep(admin: &Admin,", "async fn keep(admin: &crate::sessions::Staff,"),
+    "release: list for group administrators": ("releases.rs", "pub async fn list(_: Admin,", "pub async fn list(_: crate::sessions::Staff,"),
+    "release: wrong root at the start": ("releases.rs", "root_version(&root)?;\n        anyhow", "anyhow"),
+}
 UPDATE_MUTANTS = {
     "update: group before device": ("updates.rs", "COALESCE(d.update_policy, g.update_policy, s.policy)", "COALESCE(g.update_policy, d.update_policy, s.policy)"),
     "update: wrong source": ("updates.rs", "WHEN g.update_policy IS NOT NULL THEN 'device_group'", "WHEN g.update_policy IS NOT NULL THEN 'global'"),
@@ -435,7 +458,7 @@ OPENID_MUTANTS = {
     "openid: long session for external accounts": ("sessions.rs", "CASE WHEN {AT_OPENID_PROVIDER} THEN $11 ELSE $4 END", "CASE WHEN {AT_OPENID_PROVIDER} THEN $4 ELSE $4 + 0 * $11 END"),
     "openid: old session changes the factor": (FACTOR, "if !sessions::is_recent(pool, &member.token).await? {", "if false {"),
 }
-MUTANTS |= OPENID_MUTANTS | EMAIL_MUTANTS | FACTOR_MUTANTS | RECOVERY_MUTANTS | GROUP_MUTANTS | SHARE_MUTANTS | TOKEN_MUTANTS | ADMISSION_MUTANTS | ID_MUTANTS | LOG_MUTANTS | DISCONNECT_MUTANTS | UPDATE_MUTANTS | FIX_MUTANTS
+MUTANTS |= RELEASE_MUTANTS | OPENID_MUTANTS | EMAIL_MUTANTS | FACTOR_MUTANTS | RECOVERY_MUTANTS | GROUP_MUTANTS | SHARE_MUTANTS | TOKEN_MUTANTS | ADMISSION_MUTANTS | ID_MUTANTS | LOG_MUTANTS | DISCONNECT_MUTANTS | UPDATE_MUTANTS | FIX_MUTANTS
 
 
 DIRECTORY = "directory.rs"
@@ -539,6 +562,8 @@ def test_file(name: str) -> str:
         return "groups"
     if name in DISCONNECT_MUTANTS:
         return "disconnects"
+    if name in RELEASE_MUTANTS:
+        return "releases"
     if name in UPDATE_MUTANTS:
         return "updates"
     if name == "log: slow readers take all connections":

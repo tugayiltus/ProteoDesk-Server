@@ -9,7 +9,8 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use proteodesk_management::vault::{self, KEY_FILE, Keyring};
 use proteodesk_management::{
-    accept_devices, accept_service, accounts, behind_proxy, directory, keep_secrets, limit_books, retention, router, trust_mail_server, trust_providers,
+    accept_devices, accept_service, accounts, behind_proxy, directory, keep_releases, keep_secrets, limit_books, releases, retention, router,
+    trust_mail_server, trust_providers,
 };
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -90,6 +91,12 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Ok(address) = env::var("PROTEODESK_PUBLIC_ADDRESS") {
         app = accept_devices(app, &address).context("PROTEODESK_PUBLIC_ADDRESS is not usable")?;
+    }
+    if let Some(folder) = env::var_os("PROTEODESK_UPDATE_FOLDER") {
+        let root = env::var_os("PROTEODESK_UPDATE_ROOT_FILE").context("PROTEODESK_UPDATE_ROOT_FILE is not set")?;
+        let root = std::fs::read(&root).context("cannot read PROTEODESK_UPDATE_ROOT_FILE")?;
+        let source = releases::Source::new(root, folder.into()).context("PROTEODESK_UPDATE_FOLDER is not usable")?;
+        app = keep_releases(app, source);
     }
     if let Ok(proxy) = env::var("PROTEODESK_TRUSTED_PROXY") {
         app = behind_proxy(app, proxy.parse().context("PROTEODESK_TRUSTED_PROXY is not an IP address")?);

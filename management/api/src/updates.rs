@@ -1,4 +1,4 @@
-//! Update policies and installed versions (ADR-0013). No release source exists yet, so no device is offered an update.
+//! Update policies and installed versions (ADR-0013). No device is offered an update yet.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -21,14 +21,24 @@ const KEPT_VERSIONS: i64 = 50;
 const VERSION_PARTS: std::ops::RangeInclusive<usize> = 2..=4;
 const MAX_PART_DIGITS: usize = 6;
 const DAYS_PER_WEEK: u8 = 7;
-const WRONG_VERSION: ApiError = ApiError::BadRequest("The version must have two to four numbers, for example 1.5.5");
+pub const WRONG_VERSION: ApiError = ApiError::BadRequest("The version must have two to four numbers, for example 1.5.5");
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Channel {
+pub enum Channel {
     Stable,
     Beta,
     Preview,
+}
+
+impl Channel {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+            Self::Preview => "preview",
+        }
+    }
 }
 
 /// How devices get updates.
@@ -69,7 +79,7 @@ pub struct Policy {
 }
 
 /// The same form as `version_key` in the database.
-fn is_version(text: &str) -> bool {
+pub fn is_version(text: &str) -> bool {
     let parts = || text.split(['.', '-']);
     VERSION_PARTS.contains(&parts().count())
         && parts().all(|part| (1..=MAX_PART_DIGITS).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit()))
