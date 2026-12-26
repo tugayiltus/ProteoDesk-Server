@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use proteodesk_management::vault::{self, KEY_FILE, Keyring};
 use proteodesk_management::{
-    accept_devices, accept_service, accounts, behind_proxy, directory, keep_releases, keep_secrets, limit_books, releases, retention, router,
+    accept_devices, accept_service, accounts, ask_helper, behind_proxy, directory, keep_releases, keep_secrets, limit_books, releases, retention, router,
     trust_mail_server, trust_providers,
 };
 use sqlx::PgPool;
@@ -97,6 +97,9 @@ async fn main() -> anyhow::Result<()> {
         let root = std::fs::read(&root).context("cannot read PROTEODESK_UPDATE_ROOT_FILE")?;
         let source = releases::Source::new(root, folder.into()).context("PROTEODESK_UPDATE_FOLDER is not usable")?;
         app = keep_releases(app, source);
+    }
+    if let Some(socket) = env::var_os("PROTEODESK_HELPER_SOCKET") {
+        app = ask_helper(app, socket.into());
     }
     if let Ok(proxy) = env::var("PROTEODESK_TRUSTED_PROXY") {
         app = behind_proxy(app, proxy.parse().context("PROTEODESK_TRUSTED_PROXY is not an IP address")?);

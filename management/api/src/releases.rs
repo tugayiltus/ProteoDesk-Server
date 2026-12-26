@@ -76,21 +76,21 @@ struct Package {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Image {
-    name: String,
-    digest: String,
+pub struct Image {
+    pub name: String,
+    pub digest: String,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Migration {
-    number: u32,
+pub struct Migration {
+    pub number: u32,
     /// A release that says nothing about it cannot be recovered.
     #[serde(default)]
-    recoverable: bool,
+    pub recoverable: bool,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Manifest {
+pub struct Manifest {
     format: u32,
     product: String,
     version: String,
@@ -99,13 +99,13 @@ struct Manifest {
     security: bool,
     components: BTreeMap<String, String>,
     /// The lowest version that can go to this one without a step in between.
-    updates_from: String,
+    pub updates_from: String,
     #[serde(default)]
     packages: Vec<Package>,
     #[serde(default)]
-    images: Vec<Image>,
+    pub images: Vec<Image>,
     #[serde(default)]
-    migrations: Vec<Migration>,
+    pub migrations: Vec<Migration>,
 }
 
 /// One plain name, so that it can never lead out of its folder.
@@ -145,7 +145,8 @@ pub enum Part {
 }
 
 /// Why a bundle is not taken.
-enum Problem {
+#[derive(Debug)]
+pub enum Problem {
     Refused(&'static str),
     Internal(anyhow::Error),
 }
@@ -190,6 +191,24 @@ pub type Folder = Option<Extension<Arc<Source>>>;
 fn root_version(root: &[u8]) -> anyhow::Result<u64> {
     let root: Signed<Root> = serde_json::from_slice(root).context("the root of trust is not valid")?;
     Ok(root.signed.version.get())
+}
+
+/// Reads the manifest of a release from a bundle whose signatures are good.
+async fn manifest_of(bundle: &Repository, version: &str) -> Result<(TargetName, Manifest), Problem> {
+    let name = TargetName::new(format!("release-{version}.json"))?;
+    let signed = bundle.targets().signed.targets.get(&name).ok_or(Problem::Refused(NOT_SIGNED))?;
+    if signed.length > MAX_MANIFEST_BYTES {
+        return Err(Problem::Refused(WRONG_MANIFEST));
+    }
+    let content = bundle.read_target(&name).await?.ok_or(Problem::Refused(NOT_SIGNED))?.into_vec().await?;
+    let manifest: Manifest = serde_json::from_slice(&content).map_err(|error| {
+        tracing::warn!("release manifest refused: {error}");
+        Problem::Refused(WRONG_MANIFEST)
+    })?;
+    if !manifest.is_valid_for(version) {
+        return Err(Problem::Refused(WRONG_MANIFEST));
+    }
+    Ok((name, manifest))
 }
 
 impl Source {
@@ -318,22 +337,16 @@ impl Source {
         }
     }
 
+    /// The checked manifest of a release, for the program that updates the server. It has its own folder and database.
+    pub async fn server_release(&self, version: &str) -> Result<Manifest, Problem> {
+        let _busy = self.busy.lock().await;
+        Ok(manifest_of(&self.open().await?, version).await?.1)
+    }
+
     /// Checks the release in the bundle and copies its files to `folder`. What is checked is the copy.
     async fn take(&self, pool: &PgPool, version: &str, folder: &Path) -> Result<Manifest, Problem> {
         let bundle = self.refresh(pool).await?;
-        let name = TargetName::new(format!("release-{version}.json"))?;
-        let signed = bundle.targets().signed.targets.get(&name).ok_or(Problem::Refused(NOT_SIGNED))?;
-        if signed.length > MAX_MANIFEST_BYTES {
-            return Err(Problem::Refused(WRONG_MANIFEST));
-        }
-        let content = bundle.read_target(&name).await?.ok_or(Problem::Refused(NOT_SIGNED))?.into_vec().await?;
-        let manifest: Manifest = serde_json::from_slice(&content).map_err(|error| {
-            tracing::warn!("release manifest refused: {error}");
-            Problem::Refused(WRONG_MANIFEST)
-        })?;
-        if !manifest.is_valid_for(version) {
-            return Err(Problem::Refused(WRONG_MANIFEST));
-        }
+        let (name, manifest) = manifest_of(&bundle, version).await?;
         fs::create_dir(folder).await.context("cannot write to the update folder")?;
         for package in &manifest.packages {
             bundle.save_target(&TargetName::new(&package.file)?, folder, Prefix::None).await?;

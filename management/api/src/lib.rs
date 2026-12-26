@@ -28,6 +28,8 @@ pub mod retention;
 mod saved_passwords;
 mod second_factor;
 mod secrets;
+pub mod server_update;
+mod server_updates;
 mod sessions;
 mod shared_books;
 mod strategies;
@@ -120,6 +122,10 @@ pub fn router(pool: PgPool) -> Router {
         .route("/updates/releases/{version}", patch(offers::change))
         .route("/updates/metadata", post(releases::refresh))
         .route("/updates/results", get(offers::results))
+        .route("/updates/server", get(server_updates::status).post(server_updates::start))
+        .route("/updates/server/check", post(server_updates::check))
+        .route("/updates/server/history", get(server_updates::history))
+        .route("/updates/server/recover", post(server_updates::recover))
         .route("/devices/{id}/update", post(offers::start))
         .route("/updates/devices", get(updates::installed))
         .route("/updates/versions", get(updates::versions))
@@ -241,6 +247,11 @@ pub fn accept_devices(router: Router, address: &str) -> anyhow::Result<Router> {
 /// Takes releases from this folder and checks them against this root of trust (ADR-0023).
 pub fn keep_releases(router: Router, source: releases::Source) -> Router {
     router.layer(Extension(Arc::new(source)))
+}
+
+/// Lets administrators update the server with the helper behind this socket (ADR-0021).
+pub fn ask_helper(router: Router, socket: std::path::PathBuf) -> Router {
+    router.layer(Extension(Arc::new(server_updates::Host::new(socket))))
 }
 
 /// Uses the client address that a trusted proxy reports in the last X-Forwarded-For entry.
