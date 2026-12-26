@@ -234,6 +234,20 @@ const RELEASE = z.object({
   installed: z.number(),
   failed: z.number(),
 });
+const SERVER_RUN = z.object({
+  id: z.string(),
+  version: z.string(),
+  step: z.enum(["check_space", "fetch", "back_up", "test_backup", "replace", "check_health", "go_back"]),
+  /** Null while the update runs. */
+  outcome: z.enum(["installed", "failed", "recovered", "not_recovered"]).nullable(),
+  reason: z.string().nullable(),
+  started_at: z.string(),
+});
+const SERVER_STATUS = z.discriminatedUnion("helper", [
+  z.object({ helper: z.literal(false) }),
+  z.object({ helper: z.literal(true), version: z.string(), run: SERVER_RUN.nullable() }),
+]);
+const SERVER_PLAN = z.object({ version: z.string(), lasting_changes: z.boolean() });
 const UPDATE_RESULT = z.object({
   rustdesk_id: z.string(),
   version: z.string(),
@@ -389,6 +403,8 @@ export const ALL_DEVICES = "";
 /** Empty parts are not used. */
 export type InstalledFilter = Record<"device" | "os" | "version" | "device_group_id" | "state", string>;
 export type Release = z.infer<typeof RELEASE>;
+export type ServerRun = z.infer<typeof SERVER_RUN>;
+export type ServerPlan = z.infer<typeof SERVER_PLAN>;
 /** Resuming also forgets the failures, so that these devices try again. */
 export type ReleaseChange = { approved: boolean } | { paused: boolean };
 export type Page<T> = { total: number; items: T[] };
@@ -619,6 +635,12 @@ export const api = {
     return readPage("/updates/devices", INSTALLED, page, text);
   },
   releases: (page: number) => readPage("/updates/releases", RELEASE, page),
+  serverStatus: async () => SERVER_STATUS.parse(await call("GET", "/updates/server")),
+  checkServerUpdate: async (version: string) =>
+    SERVER_PLAN.parse(await call("POST", "/updates/server/check", { version })),
+  updateServer: (version: string, accept_lasting_changes: boolean) =>
+    call("POST", "/updates/server", { version, accept_lasting_changes }),
+  recoverServer: (id: string) => call("POST", "/updates/server/recover", { id }),
   addRelease: (version: string) => call("POST", "/updates/releases", { version }),
   /** Withdraws the releases that the bundle in the update folder no longer names. */
   refreshReleases: () => call("POST", "/updates/metadata"),

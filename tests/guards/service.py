@@ -618,6 +618,12 @@ HELPER_MUTANTS = {
     "helper: going back needs a backup": ("server_update.rs", 'run.id == id && run.outcome != Some(Outcome::Failed)', 'run.id == id'),
     "helper: going back once": ("server_update.rs", 'if run.outcome == Some(Outcome::Recovered) {', 'if false {'),
     "helper: the socket is closed for others": ("server_update/socket.rs", 'from_mode(ONLY_OWNER)', 'from_mode(0o666)'),
+    "helper service: refused orders are recorded": ("server_updates.rs", 'let run = host.ask(request, "run").await?;\n    transaction.commit().await?;', 'transaction.commit().await?;\n    let run = host.ask(request, "run").await?;'),
+    "helper service: orders without a record": ("server_updates.rs", "audit::record(&mut transaction, event).await?;", "let _ = event;"),
+    "helper service: approval by the service": ("server_updates.rs", '"accept_lasting_changes": accepted });\n    let event', '"accept_lasting_changes": true });\n    let event'),
+    "helper service: status for others": ("server_updates.rs", "pub async fn status(_: Admin, ", "pub async fn status("),
+    "helper service: history for others": ("server_updates.rs", "pub async fn history(_: Admin, ", "pub async fn history("),
+    "helper service: check for others": ("server_updates.rs", "pub async fn check(_: Admin, ", "pub async fn check("),
 }
 MUTANTS |= HELPER_MUTANTS
 
@@ -625,7 +631,7 @@ MUTANTS |= HELPER_MUTANTS
 def test_file(name: str) -> str:
     """The test file that must catch a mutant."""
     if name in HELPER_MUTANTS:
-        return "server_update"
+        return "server_updates" if name.startswith("helper service: ") else "server_update"
     if name in TOKEN_MUTANTS:
         return "cli" if name.startswith("command line") else "api_tokens"
     if name in ADMISSION_MUTANTS:

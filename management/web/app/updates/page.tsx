@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AssignedPolicy, PolicyPanel, policyText } from "@/components/update-policy";
+import { ServerUpdate } from "@/components/server-update";
 import { ALL_DEVICES, api, type InstalledFilter } from "@/lib/api";
 import { useRefresh } from "@/lib/use-refresh";
 import { localTime } from "@/lib/utils";
@@ -31,6 +32,7 @@ export default function UpdatesPage() {
           {session.is_admin && (
             <>
               <Releases />
+              <ServerUpdate />
               <ExpectedVersion />
               <section aria-labelledby="global-policy" className="grid gap-2">
                 <h2 id="global-policy" className="font-semibold">

@@ -153,3 +153,73 @@ test("an administrator approves, stops and resumes a release", async ({ page }) 
   await releases.getByRole("button", { name: "Add release" }).click();
   await expect(releases.getByRole("alert")).toContainText("No update folder is configured");
 });
+
+test("an administrator updates the server and goes back", async ({ page }) => {
+  await signIn(page, ADMIN);
+  await goTo(page, "Updates");
+  const server = page.getByRole("region", { name: "Server", exact: true });
+  // The service itself answers here: it has no helper.
+  await expect(server).toContainText("No update helper is configured");
+
+  const run = {
+    id: "7b0f1a52-6a52-4c39-9d0e-0d2f3a1f5c11",
+    version: "1.5.6",
+    step: "back_up",
+    outcome: null as string | null,
+    reason: null as string | null,
+    started_at: "2026-12-26T01:00:00Z",
+  };
+  const status = { helper: true, version: "1.5.5", run: null as typeof run | null };
+  let isAway = false;
+  await page.route("**/admin/v1/updates/server", async (route) => {
+    if (route.request().method() === "GET") {
+      await (isAway ? route.fulfill({ status: 502, body: "" }) : route.fulfill({ json: status }));
+      return;
+    }
+    expect(route.request().postDataJSON()).toEqual({ version: "1.5.6", accept_lasting_changes: true });
+    status.run = run;
+    await route.fulfill({ json: run });
+  });
+  await page.route("**/admin/v1/updates/server/check", async (route) => {
+    const { version } = route.request().postDataJSON() as { version: string };
+    await (version === "1.5.6"
+      ? route.fulfill({ json: { version, lasting_changes: true } })
+      : route.fulfill({ status: 409, json: { error: "This version is not newer than the installed one" } }));
+  });
+  await page.route("**/admin/v1/updates/server/recover", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ id: run.id });
+    Object.assign(run, { outcome: "recovered", reason: "An administrator went back" });
+    status.version = "1.5.5";
+    await route.fulfill({ json: run });
+  });
+  await page.reload();
+  await expect(server).toContainText("Installed version: 1.5.5");
+
+  await server.getByLabel("New version of the server").fill("1.5.4");
+  await server.getByRole("button", { name: "Check version" }).click();
+  await expect(server.getByRole("alert")).toContainText("not newer than the installed one");
+  await server.getByLabel("New version of the server").fill("1.5.6");
+  await server.getByRole("button", { name: "Check version" }).click();
+  const start = server.getByRole("button", { name: "Update the server to 1.5.6" });
+  await expect(start).toBeDisabled();
+  await server.getByRole("checkbox", { name: /changes the database for good/ }).click();
+  await expectAccessible(page);
+  await start.click();
+  await expect(server.getByRole("status")).toContainText("Making a backup");
+  await expect(server.getByRole("button")).toHaveCount(0);
+
+  // The console waits for the service that is being replaced.
+  isAway = true;
+  await expect(server.getByRole("alert")).toBeVisible({ timeout: 20_000 });
+  await expect(server.getByRole("status")).toContainText("Making a backup");
+  Object.assign(run, { outcome: "installed" });
+  status.version = "1.5.6";
+  isAway = false;
+  await expect(server.getByRole("status")).toContainText("Installed", { timeout: 20_000 });
+  await expect(server).toContainText("Installed version: 1.5.6");
+
+  await server.getByRole("button", { name: "Go back to the version from before" }).click();
+  await expect(server.getByRole("status")).toContainText("The version from before runs again");
+  await expect(server).toContainText("Installed version: 1.5.5");
+  await expectAccessible(page);
+});

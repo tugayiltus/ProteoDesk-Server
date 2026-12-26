@@ -19,6 +19,8 @@ pub enum ApiError {
     /// Not found, with the reason.
     Unknown(&'static str),
     Conflict(&'static str),
+    /// Another part of the server refused, with its reason.
+    Refused(String),
     TooManyRequests,
     /// Another server that this needs does not work.
     Unavailable(&'static str),
@@ -46,6 +48,7 @@ impl IntoResponse for ApiError {
             Self::NotFound => (StatusCode::NOT_FOUND, "Not found"),
             Self::Unknown(message) => (StatusCode::NOT_FOUND, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
+            Self::Refused(message) => return (StatusCode::CONFLICT, axum::Json(json!({ "error": message }))).into_response(),
             Self::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Try again later."),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             Self::Internal(error) => {
