@@ -224,7 +224,7 @@ It needs a folder with `compose.yaml` and `images.env`, and runs as `root`. The 
 
 On the host, `proteodesk-helper status` and `proteodesk-helper history` show the state, `check <version>` tests a release, `apply <version>` installs it and `recover <update>` goes back.
 
-- Sessions over the relay of this server break during an update. The helper does not wait for a maintenance window.
+- Sessions over the relay of this server break during an update. The console can limit updates to a [maintenance window](../web/README.md#update-the-server). `proteodesk-helper` on the host does not wait for it.
 - Data that is stored after the backup is lost when the database is restored.
 - The helper does not update itself and does not put back the files of `hbbs`.
 
@@ -279,6 +279,6 @@ A server for real use needs a host name with a trusted certificate. That setup h
 
 ## Not available yet
 
-There is no ProteoDesk release, no signing key and no download of releases from the internet. Server updates from an image file without a network are not possible yet. The stock `hbbs` source asks `api.rustdesk.com` for a new version at start and once a day, and only logs the answer. In the isolated test, without internet access, `hbbs` worked normally.
+There is no ProteoDesk release, no signing key and no download of releases from the internet. Server updates from an image file without a network are not possible yet. Neither `hbbs` nor the management service asks anyone for a new version. The stock `hbbs` source asks `api.rustdesk.com`, and ProteoDesk leaves that out.
 
 TLS with a trusted certificate, a reverse proxy on Linux, public network ports, health checks, and backup and restore by hand have no tested ProteoDesk procedure. For stock server options see [environment variables](../../environment-variables.md).
