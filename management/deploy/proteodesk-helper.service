@@ -1,0 +1,28 @@
+[Unit]
+Description=ProteoDesk server update helper
+Requires=docker.service
+After=docker.service
+
+[Service]
+ExecStart=/usr/local/bin/proteodesk-helper
+# PROTEODESK_INSTALLATION and PROTEODESK_HELPER_CALLER have no default.
+EnvironmentFile=/etc/proteodesk/helper.env
+Environment=PROTEODESK_HELPER_FOLDER=/var/lib/proteodesk-helper
+Environment=PROTEODESK_UPDATE_ROOT_FILE=/etc/proteodesk/update-root.json
+StateDirectory=proteodesk-helper
+StateDirectoryMode=0700
+RuntimeDirectory=proteodesk-helper
+# The management service has to reach the socket. The socket itself is closed for others.
+RuntimeDirectoryMode=0755
+Restart=on-failure
+# A stopped helper takes its commands with it. The next start brings the old version back.
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

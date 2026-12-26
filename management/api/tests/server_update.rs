@@ -328,7 +328,8 @@ async fn an_administrator_can_go_back() {
     assert_eq!(host.ended().await["outcome"], "recovered");
     assert_eq!(host.server.calls(), ["restore", "replace 1.5.4", "check_old_health"]);
     // Once is enough.
-    host.ask(json!({ "request": "recover", "id": id })).await;
+    let again = host.ask(json!({ "request": "recover", "id": id })).await;
+    assert_eq!(again["run"]["outcome"], "recovered");
     assert_eq!(host.server.calls(), [""; 0]);
 }
 
@@ -367,6 +368,13 @@ async fn only_one_update_runs() {
     host.server.1.forget_permits(Semaphore::MAX_PERMITS);
     let id = Uuid::new_v4();
     host.apply(id).await;
+    // A start after a loss of power has to know the step.
+    let fetching = async {
+        while host.last().await["step"] != "fetch" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(LIMIT, fetching).await.expect("the step is not on the disk");
     let busy = json!({ "refused": "Another update is running" });
     assert_eq!(host.apply(Uuid::new_v4()).await, busy);
     assert_eq!(host.ask(json!({ "request": "recover", "id": id })).await, busy);

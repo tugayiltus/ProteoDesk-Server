@@ -588,8 +588,44 @@ SAVED_MUTANTS = {
 MUTANTS |= SAVED_MUTANTS
 
 
+# The helper that updates the server (ADR-0021). tests/helper/run.sh checks the containers and the caller of the socket.
+HELPER_MUTANTS = {
+    "helper: only valid versions": ("server_update.rs", 'if !is_version(version) {', 'if false {'),
+    "helper: only newer versions": ("server_update.rs", 'order(version) <= order(before.version())', 'order(version) < order(before.version())'),
+    "helper: a version in between": ("server_update.rs", 'order(before.version()) < order(&release.updates_from)', 'false'),
+    "helper: lasting changes need an approval": ("server_update.rs", 'if plan.lasting_changes && !accept_lasting_changes {', 'if false {'),
+    "helper: changes that can be undone": ("server_update.rs", '> migration && !new.recoverable', '> migration'),
+    "helper: changes that are already there": ("server_update.rs", 'i64::from(new.number) > migration && !new.recoverable', '!new.recoverable'),
+    "helper: plain image names": ("server_update.rs", '.filter(|_| is_plain)', ''),
+    "helper: only our images": ("server_update.rs", '.ok_or(NO_IMAGES)?;\n            images.insert(setting', '.unwrap_or("PROTEODESK_HBBS_IMAGE");\n            images.insert(setting'),
+    "helper: a release without images": ("server_update.rs", 'if release.is_empty() { Err(NO_IMAGES) } else { Ok(Self(images)) }', 'Ok(Self(images))'),
+    "helper: images by digest": ("server_update.rs", 'format!("{name}@{digest}")', 'name.clone()'),
+    "helper: only known settings": ("server_update.rs", 'name == VERSION_SETTING || PARTS.iter().any(|(_, setting)| *setting == name)', '!name.is_empty()'),
+    "helper: settings with a version": ("server_update.rs", 'anyhow::ensure!(is_version(images.version()), "{VERSION_SETTING} has no valid version");', ''),
+    "helper: the same request again": ("server_update.rs", 'find(|run| run.id == id)', 'find(|_| false)'),
+    "helper: one update at a time": ("server_update.rs", 'self.busy.clone().try_lock_owned().map_err(|_| BUSY)', 'Arc::<tokio::sync::Mutex<()>>::default().try_lock_owned().map_err(|_| BUSY)'),
+    "helper: a complete backup": ("server_update.rs", 'anyhow::ensure!(self.installation.test_backup(&backup).await? == run.migration, "the backup is not complete");', 'self.installation.test_backup(&backup).await?;'),
+    "helper: free space": ("server_update.rs", 'self.installation.check_space(&backup).await?;', ''),
+    "helper: the health of the new version": ("server_update.rs", 'self.installation.check_health().await\n    }\n\n    /// Ends', 'Ok(())\n    }\n\n    /// Ends'),
+    "helper: the health of the old version": ("server_update.rs", 'self.installation.replace(&run.before).await?;\n        self.installation.check_health().await', 'self.installation.replace(&run.before).await'),
+    "helper: nothing to undo before the replacement": ("server_update.rs", 'if run.step < Step::Replace {', 'if false {'),
+    "helper: the replacement can be undone": ("server_update.rs", 'if run.step < Step::Replace {', 'if run.step <= Step::Replace {'),
+    "helper: new data stays without a migration": ("server_update.rs", 'self.installation.migration().await? != run.migration', 'true'),
+    "helper: the database comes back": ("server_update.rs", 'self.installation.migration().await? != run.migration', 'false'),
+    "helper: the state is on the disk before a step": ("server_update.rs", 'run.step = step;\n        self.keep(run).await', 'run.step = step;\n        Ok(())'),
+    "helper: only interrupted updates end again": ("server_update.rs", '.filter(|run| run.outcome.is_none())', ''),
+    "helper: going back from the last update": ("server_update.rs", 'run.id == id && run.outcome != Some(Outcome::Failed)', 'run.outcome != Some(Outcome::Failed)'),
+    "helper: going back needs a backup": ("server_update.rs", 'run.id == id && run.outcome != Some(Outcome::Failed)', 'run.id == id'),
+    "helper: going back once": ("server_update.rs", 'if run.outcome == Some(Outcome::Recovered) {', 'if false {'),
+    "helper: the socket is closed for others": ("server_update/socket.rs", 'from_mode(ONLY_OWNER)', 'from_mode(0o666)'),
+}
+MUTANTS |= HELPER_MUTANTS
+
+
 def test_file(name: str) -> str:
     """The test file that must catch a mutant."""
+    if name in HELPER_MUTANTS:
+        return "server_update"
     if name in TOKEN_MUTANTS:
         return "cli" if name.startswith("command line") else "api_tokens"
     if name in ADMISSION_MUTANTS:

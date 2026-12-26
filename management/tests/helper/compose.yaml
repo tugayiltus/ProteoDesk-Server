@@ -1,0 +1,16 @@
+name: proteodesk-helper-test
+x-part: &part
+  environment: { PGHOST: database, PGUSER: desk, PGPASSWORD: synthetic, PGDATABASE: desk }
+  depends_on: { database: { condition: service_healthy } }
+services:
+  database:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment: { POSTGRES_USER: desk, POSTGRES_PASSWORD: synthetic, POSTGRES_DB: desk }
+    volumes: ["./start.sql:/docker-entrypoint-initdb.d/start.sql:ro"]
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "desk"], interval: 1s, retries: 60 }
+  management:
+    <<: *part
+    image: ${PROTEODESK_MANAGEMENT_IMAGE:?}
+  hbbs:
+    <<: *part
+    image: ${PROTEODESK_HBBS_IMAGE:?}
