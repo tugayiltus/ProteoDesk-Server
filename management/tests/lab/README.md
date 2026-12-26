@@ -9,7 +9,7 @@ Two stock RustDesk 1.5.5 arm64 Linux clients and stock server 1.1.16 on an inter
 
 A session counts as working only when text typed in the window of the controller creates a file on the target.
 
-`LAB_HBBS=1 LAB_RELAYS=1 ./cases.sh relay-regions` adds a second relay and checks that a session goes through the relay of its region, through the other one while that relay is stopped, and back again.
+`LAB_HBBS=1 LAB_RELAYS=1 ./cases.sh relay-regions` adds a second relay and checks that a session goes through the relay of its region (both relays are the hbbr of this repository), through the other one while that relay is stopped, and back again.
 
 The checks below need the real management service. `management.sh` starts it with a disposable database and synthetic accounts, connects both clients to it, runs the command and stops the service. Each check starts from a new laboratory (`down`, `up`, `configure.sh`). `PICTURES=folder` keeps pictures of the client window. The scripts find the fields by their place on the test screen.
 
@@ -22,7 +22,7 @@ The checks below need the real management service. `management.sh` starts it wit
 | `./management.sh python3 saved_password.py` | Sessions with a device password from an address book |
 | `./management.sh python3 admission.py [case ...]` | Allowed and refused connections. Cases: baseline, owner, refused, role, device, together, outage |
 
-`admission.py`, `saved_password.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it.
+`admission.py`, `saved_password.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it, and the hbbr for the region check.
 
 ## Not tested here
 

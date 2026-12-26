@@ -40,11 +40,17 @@ connect() { # password
   done
   WAITED="ready after $((SECONDS - started))s, attempts=$i"
 }
+# Where the pointer and the keyboard of the target are, to explain text that does not arrive.
+note_input() { # moment
+  { echo "$(date -u +%T) $1"; in_target sh -c 'xdotool getmouselocation; xdotool getwindowfocus getwindowname; xdotool search --onlyvisible --name . getwindowname %@ getwindowgeometry %@'; } >>"$OUT/typing.txt" 2>&1 || true
+}
 type_marker() { # prints session | none
   local i
+  note_input "before the text"
   for i in 1 2 3 4 5; do
     in_controller sh -c 'w=$(xdotool search --onlyvisible --name "Remote Desktop" | head -1); [ -n "$w" ] && xdotool windowactivate $w mousemove 250 200 click 1 && sleep 0.5 && xdotool type --delay 80 "echo ok > /tmp/typed" && xdotool key Return' || true
     sleep 1
+    note_input "after attempt $i"
     if [ "$(in_target cat /tmp/typed || true)" = ok ]; then echo session; return; fi
     sleep 2
   done
@@ -97,13 +103,14 @@ case_relay-regions() {
   address="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(compose ps -q target)")"
   mkdir -p "$LAB/target"
   echo '{ "regions": [{ "name": "west", "networks": ["'"$address"'/32"], "relays": ["hbbr-west:21117"] }] }' >"$LAB/target/regions.json"
-  compose up -d --no-build --no-deps hbbr-west
+  compose up -d --no-build --no-deps hbbr hbbr-west
   recreate_hbbs Y; sleep "$settle"
   through region-preferred hbbr-west
   compose stop -t 2 hbbr-west; sleep "$settle"
   through region-fallback hbbr
   compose start hbbr-west; sleep "$settle"
   through region-recovery hbbr-west
+  compose logs --no-color --timestamps hbbr hbbr-west >"$OUT/relays.log"
 }
 case_no-internet() {
   local r=blocked

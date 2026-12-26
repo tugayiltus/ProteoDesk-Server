@@ -1,7 +1,11 @@
 # A second relay and a region file for the changed hbbs (cases.sh writes target/regions.json).
+# Both relays are the hbbr of this repository. The stock 1.1.16 loses a pair when both sides arrive at the same moment (fixed in #721).
 services:
+  hbbr:
+    volumes: ["./target/hbbs/hbbr:/usr/bin/hbbr:ro"]
   hbbs:
     command: ["hbbs", "-r", "hbbr:21117,hbbr-west:21117", "-k", "_", "--relay-regions", "/regions.json"]
     volumes: ["./target/regions.json:/regions.json:ro"]
   hbbr-west:
     extends: { file: compose.yaml, service: hbbr }
+    volumes: ["./target/hbbs/hbbr:/usr/bin/hbbr:ro"]
