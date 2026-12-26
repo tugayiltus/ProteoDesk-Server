@@ -8,22 +8,26 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage() {
     cat >&2 <<'END'
-usage: restore.sh --backup FOLDER --installation FOLDER [--sealing-key FILE] [--replace] [--keep-access]
+usage: restore.sh --backup FOLDER --installation FOLDER [--sealing-key FILE] [--replace]
+                  [--accept-providers] [--keep-access]
 
   --backup        folder that backup.sh made
   --installation  folder for the restored server, empty or not there yet
   --sealing-key   the key for secrets that belongs to this backup
   --replace       replace an installation that is in use. Its files and its database are kept under another name
+  --accept-providers  with --replace: go on although a sign-in provider or directory of the backup was changed or
+                  removed since then. Accounts of the backup can sign in through it again
   --keep-access   only for an empty environment: keep the sessions, API tokens and codes of the backup, also those that
                   were ended or used after it
 END
     exit 2
 }
 
-backup='' installation='' key_file='' replace='' keep_access=''
+backup='' installation='' key_file='' replace='' accept_providers='' keep_access=''
 while [ $# -gt 0 ]; do
     case $1 in
     --replace) replace=yes ;;
+    --accept-providers) accept_providers=yes ;;
     --keep-access) keep_access=yes ;;
     *) false ;;
     esac && { shift; continue; }
@@ -56,7 +60,9 @@ SQL
 END
 )
 # With a replaced database: what is blocked, removed or different there does not work in the restored one either.
-# Prints: accounts disabled, devices disabled, accounts reset, administrators who could sign in before and after.
+# Settings and policies come from the backup as they were.
+# Prints: accounts disabled, devices disabled, accounts reset, administrators who could sign in before and after. Then
+# the names of the sign-in providers that differ, one on each line.
 LOSE_ACCESS=$(cat <<'END'
 set -e
 # Copies columns of the replaced database into the table present_NAME. "r" is the row.
@@ -74,13 +80,10 @@ only_present() { # table, columns: removes the rows that the replaced database d
 {
     present users 'r.id, r.disabled_at, r.absent_since, r.is_admin, r.password_hash, r.provider_id, r.subject, r.totp_since, r.email'
     present devices 'r.id, r.disabled_at, r.public_key, r.owner_id, r.device_group_id'
-    present user_groups 'r.id, r.members_visible'
-    present control_roles 'r.id, r.forbidden'
     present address_books 'r.id, r.owner_id'
     present sealed_secrets 'r.kind, r.owner, r.changed_at'
-    present identity_providers 'r.id, r.sign_up, r.checks_factor'
-    present sign_in_settings 'r.only_row, r.second_factor'
-    present saved_password_settings 'r.only_row, r.personal, r.shared'
+    present identity_providers 'r.id, r.issuer, r.client_id, r.sign_up, r.checks_factor'
+    present directories 'r.provider_id, r.url, r.search_account, r.base, r.people, r.login_attribute, r.id_attribute'
     only_present user_group_members 'r.user_group_id, r.user_id'
     only_present admin_rights 'r.user_id, r.user_group_id, r.name'
     only_present device_group_access 'r.device_group_id, r.user_group_id, r.control_role_id'
@@ -107,10 +110,8 @@ UPDATE users u SET is_admin = false FROM present_users p WHERE p.id = u.id AND N
 CREATE TEMP TABLE lost_devices AS
     SELECT d.id FROM devices d LEFT JOIN present_devices p USING (id)
     WHERE d.disabled_at IS NULL AND (p.id IS NULL OR p.disabled_at IS NOT NULL
-        OR (d.public_key, d.owner_id) IS DISTINCT FROM (p.public_key, p.owner_id));
+        OR (d.public_key, d.owner_id, d.device_group_id) IS DISTINCT FROM (p.public_key, p.owner_id, p.device_group_id));
 UPDATE devices SET disabled_at = now() WHERE id IN (SELECT id FROM lost_devices);
-UPDATE devices d SET device_group_id = NULL
-    WHERE NOT EXISTS (SELECT FROM present_devices p WHERE p.id = d.id AND p.device_group_id = d.device_group_id);
 
 DELETE FROM sealed_secrets s WHERE kind IN ('book', 'book_entry')
     AND NOT EXISTS (SELECT FROM present_sealed_secrets p WHERE (p.kind, p.owner, p.changed_at) = (s.kind, s.owner, s.changed_at));
@@ -118,18 +119,16 @@ DELETE FROM sealed_secrets s WHERE kind IN ('book', 'book_entry')
 UPDATE address_books b SET owner_id = p.owner_id FROM present_address_books p
     WHERE p.id = b.id AND p.owner_id <> b.owner_id AND p.owner_id IN (SELECT id FROM users);
 DELETE FROM address_books b USING present_address_books p WHERE p.id = b.id AND p.owner_id <> b.owner_id;
-UPDATE user_groups g SET members_visible = false FROM present_user_groups p WHERE p.id = g.id AND NOT p.members_visible;
-UPDATE control_roles r SET forbidden = ARRAY(SELECT unnest(r.forbidden) UNION SELECT unnest(p.forbidden))
-    FROM present_control_roles p WHERE p.id = r.id;
-UPDATE identity_providers i SET
-    sign_up = sign_up AND EXISTS (SELECT FROM present_identity_providers p WHERE p.id = i.id AND p.sign_up),
-    checks_factor = checks_factor AND EXISTS (SELECT FROM present_identity_providers p WHERE p.id = i.id AND p.checks_factor);
-UPDATE sign_in_settings s SET second_factor = p.second_factor FROM present_sign_in_settings p
-    WHERE p.second_factor = 'everyone' OR s.second_factor = 'nobody';
-UPDATE saved_password_settings s SET personal = s.personal AND p.personal, shared = s.shared AND p.shared
-    FROM present_saved_password_settings p;
+CREATE TEMP TABLE other_providers AS
+    SELECT i.id, i.name FROM identity_providers i LEFT JOIN directories d ON d.provider_id = i.id
+    LEFT JOIN present_identity_providers p ON p.id = i.id LEFT JOIN present_directories e ON e.provider_id = i.id
+    WHERE p.id IS NULL OR (i.issuer, i.client_id, i.sign_up, i.checks_factor) IS DISTINCT FROM (p.issuer, p.client_id, p.sign_up, p.checks_factor)
+        OR (d.url, d.search_account, d.base, d.people, d.login_attribute, d.id_attribute)
+            IS DISTINCT FROM (e.url, e.search_account, e.base, e.people, e.login_attribute, e.id_attribute);
+UPDATE identity_providers SET sign_up = false, checks_factor = false WHERE id IN (SELECT id FROM other_providers);
 SELECT (SELECT count(*) FROM lost_users), (SELECT count(*) FROM lost_devices), (SELECT count(*) FROM reset_users),
     (SELECT n FROM before), (SELECT n FROM administrators);
+SELECT name FROM other_providers ORDER BY name;
 SQL
 } | psql -XAtq -F ' ' -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$1" -f -
 END
@@ -274,9 +273,15 @@ in_database "$ROW_COUNTS" "$restored" </dev/null | cmp - "$backup/row-counts" >&
 if [ -n "$known" ]; then
     lost=$(in_database "$LOSE_ACCESS" "$restored" </dev/null) ||
         fail 'cannot read from the replaced database who may still sign in. Restore into an empty environment instead'
-    read -r users devices reset admins_before admins_after <<<"$lost"
+    { read -r users devices reset admins_before admins_after && mapfile -t providers; } <<<"$lost"
     if [ "$admins_before" != 0 ] && [ "$admins_after" = 0 ]; then
         fail 'no administrator could sign in after this restore, because all of them are disabled, missing or have another password or second factor now. Restore into an empty environment instead'
+    fi
+    if [ ${#providers[@]} -gt 0 ]; then
+        echo "Sign-in providers that were changed or removed after the backup: ${providers[*]@Q}" >&2
+        # The database has no mark that stops the sign-in through a provider.
+        [ -n "$accept_providers" ] || fail 'accounts could sign in through these providers of the backup again. Add --accept-providers to go on, then check them'
+        echo 'Nobody new can sign up through them until an administrator allows it again. Check them now.' >&2
     fi
     echo "Disabled, because the replaced database does not let them in: $users accounts, $devices devices"
     echo "Accounts that need a new invitation, because their password, provider or second factor changed: $reset"
@@ -286,6 +291,7 @@ if [ -n "$keep_access" ]; then
 else
     in_database "$END_ACCESS" "$restored" </dev/null >&2
 fi
+echo 'Settings and policies are those of the backup: connection rules, strategies, update policies, sign-in and mail settings. An administrator has to check them.'
 in_database "$SWAP" "$restored" </dev/null >&2
 state=swapped
 [ -n "$known" ] || in_database "$DROP" proteodesk_replaced </dev/null >&2

@@ -252,11 +252,12 @@ A restored server only loses access compared with the backup, so what was ended 
 
 - All sessions, API tokens, recovery codes and codes for invitations end. Everybody signs in again. Create new API tokens and recovery codes.
 - With `--replace`, accounts and devices that are disabled, suspended by the directory or missing in the replaced database are disabled.
-- With `--replace`, an account whose password, provider, email address or authenticator app changed after the backup needs a new invitation. No newer password is taken over. The same applies to a device with a newer key or another owner: it is disabled. Enroll it again, then enable it.
-- With `--replace`, group members, administrator rights, shares, access to device groups and saved device passwords stay only where the replaced database has the same ones. A device that changed its group is in none. The stricter settings for second factors, saved passwords and sign-up at a provider stay.
+- With `--replace`, an account whose password, provider, email address or authenticator app changed after the backup needs a new invitation. No newer password is taken over. A device with a newer key, another owner or another device group is disabled. Enroll it again when its key changed, then enable it.
+- With `--replace`, group members, administrator rights, shares, access to device groups and saved device passwords stay only where the replaced database has the same ones.
+- With `--replace`, the script stops when a sign-in provider or the directory was changed or removed after the backup, and names it. With `--accept-providers` it goes on: accounts of the backup can sign in through it again, but nobody new can sign up. Check these providers, then allow sign-up again.
 - The script prints how many accounts and devices are concerned. When no administrator could sign in after this, it stops and goes back.
 - In an empty environment nobody can know who was disabled after the backup. The script warns about it. Check accounts, devices, groups and shares at once.
-- Policies, strategies, the addresses of providers and the IDs of devices are always those of the backup.
+- Settings and policies are always those of the backup, because that is the purpose of a restore: connection rules and control roles, strategies, update policies, settings for sign-in, second factors, saved passwords and mail, and the IDs of devices. An administrator has to check them after every restore.
 - `--keep-access` is only for an empty environment. It keeps the sessions, API tokens and codes of the backup, also those that were ended or used since. Use it only when nothing of this kind changed.
 
 To go back to the version from before an update, or after an interrupted migration, restore the backup from before it with `--replace`. An older version does not start with a newer database.
