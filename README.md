@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/proteodesk-banner-dark.svg">
+  <img src="docs/images/proteodesk-banner.svg" alt="ProteoDesk" width="360">
+</picture>
+
 # ProteoDesk Server
 
 Self-hosted management for remote desktop clients. This repository holds the ID server, the relay, a management service and a web console. It works without a cloud service, and sign-in providers, mail and updates are optional.
