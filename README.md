@@ -28,6 +28,8 @@ Self-hosted management for remote desktop clients. This repository holds the ID 
 
 The client is in [ProteoDesk](https://github.com/tugayiltus/ProteoDesk).
 
+Found a security problem? Report it in private, see [the security policy](SECURITY.md).
+
 ProteoDesk is an independent project and not made or supported by RustDesk. It uses the license of the RustDesk server, see [LICENSE](LICENSE). The text below comes from RustDesk and describes its server.
 
 ---
