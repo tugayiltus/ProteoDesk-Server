@@ -37,7 +37,7 @@ serde_json = "1"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls-aws-lc-rs", "uuid"] }
 time = { version = "0.3", features = ["serde-well-known"] }
-tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 # Checks the signed metadata of updates (ADR-0011).
 tokio-util = { version = "0.7", features = ["io"] }
 tough = { version = "0.24.1", default-features = false }

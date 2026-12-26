@@ -28,6 +28,8 @@ pub mod retention;
 mod saved_passwords;
 mod second_factor;
 mod secrets;
+#[cfg(unix)]
+pub mod server_update;
 mod sessions;
 mod shared_books;
 mod strategies;
