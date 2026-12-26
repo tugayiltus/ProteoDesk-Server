@@ -278,7 +278,7 @@ async fn cycle(lab: Arc<Lab>, recorder: Arc<Recorder>, device: Arc<Device>, plan
         }
         Err(error) => recorder.done("challenge", asked, measured, Err(error)),
     }
-    if device.number % IMPOSTORS == 0 {
+    if device.number.is_multiple_of(IMPOSTORS) {
         let sent = Instant::now();
         recorder.done("wrong key, two requests", sent, measured, impostor(&lab, &device).await);
     }
