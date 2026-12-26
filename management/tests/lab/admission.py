@@ -1,6 +1,7 @@
-"""Check allowed and refused connections of stock clients with the changed hbbs and the real management service.
+"""Check allowed and refused connections with the changed hbbs and the real management service.
 
 Usage: management.sh python3 admission.py [case ...]   Run after lab.sh up, configure.sh and build-hbbs.sh.
+The controller is a stock client. The target is one too, or a client of ProteoDesk after lab.sh built.
 A session counts only when text typed in the controller window creates a file on the target.
 A refusal counts only when the target reports no new login and the client shows the reason.
 """
@@ -12,16 +13,19 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 from enroll import Console, check, failures, rustdesk
+from strategy import PATIENCE, option, prepare, restart
 
 LAB = Path(__file__).parent
 STOCK = ["docker", "compose", "-f", str(LAB / "compose.yaml")]
 FILES = [*STOCK, "-f", str(LAB / "hbbs.yaml")]
 SEED = json.loads((LAB / "../../contracts/fixtures/seed.json").read_text())
 PASSWORD = "lab-Synthetic-1"
+BUILT_CLIENT = "/usr/local/bin/rustdesk"
 SECOND = "proteodesk-lab-second"
 SETTINGS = "/root/.config/rustdesk/RustDesk_local.toml"
 # By container name: "compose exec" may pick a second container of the service while a check runs one.
@@ -135,10 +139,11 @@ def main() -> int:
         return console.call("GET", "/connections?page_size=1")["total"]
 
     def allowed(step: str, machine: list[str], expected_path: str) -> None:
-        before, pairs = total(), relayed()
+        before, pairs, known = total(), relayed(), logins()
         start(machine, target)
         time.sleep(5)
-        check(f"{step}: a session works", types(machine), path(machine))
+        # A refusal is proven by the same count, so it has to grow here.
+        check(f"{step}: a session works", types(machine) and logins() > known, path(machine))
         if expected_path == "Relay":
             check(f"{step}: path", relayed() == pairs + 1, "one new pair in hbbr")
         else:
@@ -256,6 +261,12 @@ def main() -> int:
             refused("together: the other person", OTHER, "no_grant")
             sh(TARGET, "rm -f /tmp/typed")
             check("together: the session of the owner still works", types(CONTROLLER), path(CONTROLLER))
+            sign_in(OTHER, "bob")
+            start(OTHER, target)
+            time.sleep(5)
+            check("together: a second session at the same time works", types(OTHER), path(OTHER))
+            sh(TARGET, "rm -f /tmp/typed")
+            check("together: the first session works beside it", types(CONTROLLER), path(CONTROLLER))
             close(CONTROLLER)
         finally:
             subprocess.run(["docker", "rm", "-f", SECOND], check=True, capture_output=True)
@@ -270,13 +281,132 @@ def main() -> int:
             subprocess.run(["docker", "network", "connect", "--alias", "api", network, proxy], check=True)
         allowed("management service back", CONTROLLER, "TCP punch")
 
+    def case_password() -> None:
+        """The service allows the connection, and the device itself refuses the wrong password."""
+        hbbs()
+        sign_in(CONTROLLER, "bob")
+        done = subprocess.run([LAB / "cases.sh", "wrong-password"], capture_output=True, text=True, check=False)
+        check("wrong password: refused by the device", done.returncode == 0 and newest()["allowed"], done.stdout.strip())
+        close(CONTROLLER)
+
+    def case_disabled() -> None:
+        hbbs()
+        sign_in(CONTROLLER, "bob")
+        bob = next(user["id"] for user in console.call("GET", "/users?page_size=100")["items"] if user["username"] == "bob")
+        start(CONTROLLER, target)
+        time.sleep(5)
+        check("the account has a session", types(CONTROLLER), path(CONTROLLER))
+        console.call("PATCH", f"/users/{bob}", {"disabled": True})
+        sh(TARGET, "rm -f /tmp/typed")
+        print("note the open session goes on after its account was disabled:", types(CONTROLLER), flush=True)
+        for relay in "NY":
+            hbbs(relay=relay)
+            refused(f"disabled account, {'relay' if relay == 'Y' else 'direct'}", CONTROLLER, "signed_out")
+        console.call("PATCH", f"/users/{bob}", {"disabled": False})
+        refused("enabled again, old sign-in", CONTROLLER, "signed_out")
+        sign_in(CONTROLLER, "bob")
+        allowed("enabled again, new sign-in", CONTROLLER, "Relay")
+
+    def case_reconnect() -> None:
+        """The window stays open while the client on the target restarts."""
+        hbbs()
+        sign_in(CONTROLLER, "bob")
+        start(CONTROLLER, target)
+        time.sleep(5)
+        check("reconnect: the session works", types(CONTROLLER), path(CONTROLLER))
+        sh(TARGET, "rm -f /tmp/typed")
+        restart()
+        check("reconnect: the same window has a session again", wait(lambda: types(CONTROLLER, 1), PATIENCE), reason(CONTROLLER))
+        close(CONTROLLER)
+
+    def answer(path: str, body: object = None) -> str:
+        """Empty when the service took the order, else its refusal."""
+        try:
+            console.call("POST", path, body)
+        except urllib.error.HTTPError as error:
+            return f"{error.code} {json.load(error)['error']}"
+        return ""
+
+    def open_session() -> str:
+        before = total()
+        sign_in(CONTROLLER, "bob")
+        start(CONTROLLER, target)
+        check("a session starts", wait(lambda: total() == before + 1 and newest()["state"] == "started", 40) and types(CONTROLLER), path(CONTROLLER))
+        sh(TARGET, "rm -f /tmp/typed")
+        return newest()["id"]
+
+    def case_unmanaged() -> None:
+        """The service refuses what a client without a device proof cannot carry out."""
+        hbbs()
+        session = open_session()
+        told = answer(f"/connections/{session}/disconnect")
+        check("unmanaged: the end of a session cannot be ordered", told == "409 Not supported by this client", told)
+        check("unmanaged: the session goes on", types(CONTROLLER) and newest()["state"] == "started", newest()["state"])
+        close(CONTROLLER)
+        told = answer(f"/devices/{device}/ids", {"id": "lab_unmanaged"})
+        check("unmanaged: the ID cannot be changed", told == "409 Only a verified and enabled device can change its ID", told)
+
+    def case_managed() -> None:
+        """A client with a device proof ends a session and changes its ID on order."""
+        nonlocal target
+        hbbs()
+        session = open_session()
+        told = answer(f"/connections/{session}/disconnect")
+        check("managed: the order to end the session is taken", told == "", told)
+        ended = wait(lambda: newest()["id"] == session and newest()["disconnect"] == "confirmed" and newest()["state"] == "ended", 40)
+        check("managed: the target ends the session", ended and not types(CONTROLLER, 3), (newest()["disconnect"], newest()["state"]))
+        close(CONTROLLER)
+        new = f"lab_{int(time.time())}"
+        told = answer(f"/devices/{device}/ids", {"id": new})
+        moved = wait(lambda: console.devices().get(new, {}).get("id") == device and rustdesk(TARGET, "--get-id")[1].endswith(new), PATIENCE)
+        check("managed: the target changes its ID", moved, (told, new))
+        target = rustdesk(TARGET, "--get-id")[1]
+        hbbs(relay="Y")
+        allowed("managed: the new ID, relay", CONTROLLER, "Relay")
+
+    def case_upgrade() -> None:
+        """The client of build-client.sh replaces the previous one, which lab.sh built client-previous put on the target."""
+        hbbs()
+        kept = ("id", "rustdesk_id", "owner", "device_group", "enrolled", "verified")
+        strategy = console.call("POST", "/strategies", {"name": "Upgrade lab", "options": {"enable-audio": "N"}})["id"]
+        console.call("PUT", f"/device-groups/{group}/strategy", {"strategy_id": strategy})
+
+        def applied(revision: int) -> bool:
+            shown = console.call("GET", f"/devices/{device}/strategy")
+            return shown["current"] and (shown["delivery"] or {}).get("applied_revision") == revision
+
+        check("upgrade: the previous client applies a strategy", wait(lambda: applied(1), PATIENCE) and option("enable-audio") == "N", option("enable-audio"))
+        before, old = console.devices()[target], sh(TARGET, f"sha256sum {BUILT_CLIENT}")
+        subprocess.run(["docker", "cp", str(LAB / "target/client/rustdesk"), f"{TARGET[-1]}:{BUILT_CLIENT}"], check=True, capture_output=True)
+        new = sh(TARGET, f"sha256sum {BUILT_CLIENT}")
+        check("upgrade: the target has another program", old != new, (old[:12], new[:12], (LAB / "target/client/commit").read_text().strip()))
+        asked = registrations()
+        restart()
+        check("upgrade: the new client registers", wait(lambda: registrations() > asked, PATIENCE), "")
+        after = console.devices()[target]
+        check("upgrade: the device keeps its record", all(before[key] == after[key] for key in kept), {key: after[key] for key in kept})
+        check("upgrade: the new client keeps the strategy", option("enable-audio") == "N", option("enable-audio"))
+        console.call("PUT", f"/strategies/{strategy}", {"name": "Upgrade lab", "options": {"enable-camera": "N"}})
+        arrived = wait(lambda: applied(2), PATIENCE)
+        check("upgrade: the new client proves itself and applies a change", arrived and option("enable-camera") == "N", option("enable-camera"))
+
     subprocess.run([*FILES, "up", "-d", "--no-build", "--no-deps", "hbbr"], check=True, capture_output=True)
     group = console.call("POST", "/device-groups", {"name": "Lab admission"})["id"]
+    built = bool(sh(TARGET, f"ls {BUILT_CLIENT}"))
+    print("note the target runs", "a client of ProteoDesk" if built else "the stock client", flush=True)
+    if built:
+        prepare()
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "bob", "--device_group_name", "Lab admission"]):
         code, text = rustdesk(TARGET, *arguments)
         check(f"the target runs {arguments[0]}", code == 0, text.splitlines()[-1:])
+    device = console.devices()[target]["id"]
+    if built:
+        # A device that was enrolled while its client ran proves itself after the next start.
+        restart()
+        check("the target proves itself", wait(lambda: console.devices()[target]["verified"], PATIENCE), target)
     cases = {name.removeprefix("case_"): case for name, case in locals().items() if name.startswith("case_")}
-    for name in sys.argv[1:] or cases:
+    left_out = {"upgrade", "unmanaged" if built else "managed"}
+    for name in sys.argv[1:] or [name for name in cases if name not in left_out]:
         print(f"# {name}", flush=True)
         cases[name]()
     sign_in(CONTROLLER, None)
