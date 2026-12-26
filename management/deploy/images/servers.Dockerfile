@@ -3,7 +3,8 @@ FROM rust:1.100-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb019
 RUN apk add --no-cache musl-dev make pkgconf git openssl-dev openssl-libs-static
 ENV OPENSSL_STATIC=1
 WORKDIR /build
-COPY Cargo.toml Cargo.lock build.rs ./
+# The build compares the queries with this empty database, whose name is in .env.
+COPY Cargo.toml Cargo.lock build.rs .env db_v2.sqlite3 ./
 COPY libs libs
 COPY src src
 RUN cargo build --locked --release -p hbbs --bin hbbs --bin hbbr
