@@ -31,12 +31,12 @@ launch() { # password
   in_target rm -f /tmp/typed || true
   compose exec -d controller sh -c "rustdesk --connect $TARGET_ID --password '$1' >/tmp/connect.log 2>&1"
 }
-# hbbs reports a peer as offline after a restart until its next heartbeat.
+# After a restart hbbs first does not listen yet, then reports a peer as offline until its next heartbeat.
 connect() { # password
   local started=$SECONDS i
   for i in 1 2 3 4 5 6 7 8; do
     launch "$1"; sleep 5
-    ui_log | grep -q 'desktop is offline' || break
+    ui_log | grep -qE 'desktop is offline|Failed to connect to hbbs:21116: Connection refused' || break
   done
   WAITED="ready after $((SECONDS - started))s, attempts=$i"
 }
@@ -62,7 +62,7 @@ type_marker() { # prints session | none
 }
 path_type() { ui_log | grep -oE '(TCP punch|Relay|UDP|IPv6|WebRTC|Local)[A-Za-z ]* secure_connection ok' | tail -1 || true; }
 shot() { in_controller import -window root /tmp/case.png && compose cp "controller:/tmp/case.png" "$OUT/$1.png" >/dev/null 2>&1; }
-recreate_hbbs() { LAB_ALWAYS_USE_RELAY="$1" compose up -d --no-build --no-deps hbbs >/dev/null 2>&1; }
+recreate_hbbs() { LAB_ALWAYS_USE_RELAY="$1" compose up -d --no-build --no-deps hbbs hbbr >/dev/null 2>&1; }
 # The client only draws some reasons and does not log them, so the picture is read as well.
 shown() { ui_log; in_controller sh -c 'import -window root -resize 300% png:- | tesseract stdin stdout' || true; }
 # A refusal means: no login on the target, and the client gives the expected reason. No login alone can have any reason.
