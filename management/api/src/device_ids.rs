@@ -1,4 +1,4 @@
-//! Changes of a RustDesk ID: the service reserves the new ID, the device registers it, and only its
+//! Changes of a device ID: the service reserves the new ID, the device registers it, and only its
 //! reported success moves the ID (ADR-0014).
 
 use axum::Json;
