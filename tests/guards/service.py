@@ -285,7 +285,7 @@ OFFER_MUTANTS = {
     "offer: window on another day": ("offers.rs", "let today = days.contains(&now.weekday().number_from_monday());", "let today = true;", "let yesterday = days.contains(&now.weekday().previous().number_from_monday());", "let yesterday = true;"),
     "offer: rollout for everybody": ("offers.rs", "% 100 < $8)", "% 100 < $8 + 100)"),
     "offer: rollout without the pilot group": ("offers.rs", "d.device_group_id IS NOT DISTINCT FROM $7", "$7 IS NULL"),
-    "offer: no pause after failures": ("offers.rs", "pause_after_failures(&mut transaction, &report.version, max_failures).await?;", "let _ = max_failures;"),
+    "offer: no pause after failures": ("offers.rs", "pause_after_failures(&mut transaction, version, max_failures).await?;", "let _ = max_failures;"),
     "offer: pause at the limit": ("offers.rs", "* 100 > count(*) * $2", "* 100 >= count(*) * $2"),
     "offer: failure without a record": ("offers.rs", 'if failed { "update.failed" } else { "update.installed" }', '"update.installed"'),
     "offer: repeated report recorded": ("offers.rs", " \\\n         WHERE (update_results.failed, update_results.reason) IS DISTINCT FROM ($3, $4)", ""),
@@ -304,6 +304,8 @@ OFFER_MUTANTS = {
     "offer: result without an offer": ("offers.rs", "o.version = r.version AND o.device_id = $2)", "o.version = r.version AND o.device_id = $2 OR true)"),
     "offer: one device stops the rollout": ("offers.rs", "const MIN_FAILURES: i64 = 3;", "const MIN_FAILURES: i64 = 1;"),
     "offer: failures outside the rollout": ("offers.rs", "WHERE version = $1 AND staged)", "WHERE version = $1)"),
+    "offer: wrong success kept": ("offers.rs", "correct(&pool, device, &policy, &machine.version).await?;", ""),
+    "offer: true success taken back": ("offers.rs", "AND NOT failed AND version_key(version) > version_key($2)", "AND NOT failed AND version_key(version) >= version_key($2)"),
     "offer: result without a proof": ("offers.rs", 'request.prove(&pool, "update-result").await?;', 'sqlx::query_scalar("SELECT id FROM devices WHERE rustdesk_id = $1").bind(request.named_id()).fetch_one(&pool).await?;'),
 }
 RELEASE_MUTANTS = {

@@ -135,6 +135,23 @@ async fn find(pool: &PgPool, device: Uuid, policy: &Policy, machine: &Machine) -
     .await
 }
 
+/// Turns a reported installation into a failure when the device still has an older version. Otherwise it would get the
+/// same release again and again.
+async fn correct(pool: &PgPool, device: Uuid, policy: &Policy, version: &str) -> Result<(), ApiError> {
+    let wrong: Vec<String> = sqlx::query_scalar(
+        "SELECT version FROM update_results JOIN update_offers USING (device_id, version) \
+         WHERE device_id = $1 AND NOT failed AND version_key(version) > version_key($2)",
+    )
+    .bind(device)
+    .bind(version)
+    .fetch_all(pool)
+    .await?;
+    for release in wrong {
+        keep(pool, device, policy, &release, true, &format!("The device still has version {version}")).await?;
+    }
+    Ok(())
+}
+
 /// Answers an authorized device from its update policy.
 pub async fn check(State(pool): State<PgPool>, request: DeviceRequest) -> Result<Json<Value>, ApiError> {
     let device = request.prove(&pool, "update-check").await?;
@@ -145,7 +162,10 @@ pub async fn check(State(pool): State<PgPool>, request: DeviceRequest) -> Result
     }
     // Clients before this feature say nothing about themselves.
     let found = match serde_json::from_slice::<Machine>(&request.body) {
-        Ok(machine) => find(&pool, device, &policy, &machine).await?,
+        Ok(machine) => {
+            correct(&pool, device, &policy, &machine.version).await?;
+            find(&pool, device, &policy, &machine).await?
+        }
         Err(_) => None,
     };
     if let Some((version, _)) = &found {
@@ -218,15 +238,18 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
     let device = request.prove(&pool, "update-result").await?;
     let report: Report = serde_json::from_slice(&request.body).map_err(|_| INVALID_REQUEST)?;
     let policy = updates::policy_of(&pool, device).await?;
-    let failed = matches!(report.result, Outcome::Failed);
     let reason = devices::clean(&report.reason, MAX_REASON);
+    keep(&pool, device, &policy, &report.version, matches!(report.result, Outcome::Failed), &reason).await
+}
 
+/// Keeps a result that the device reported or that the service saw itself. Both count for a staged rollout.
+async fn keep(pool: &PgPool, device: Uuid, policy: &Policy, version: &str, failed: bool, reason: &str) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     // The lock lets the reports of a release count one after the other. A device reports only what it was offered.
     sqlx::query(
         "SELECT FROM update_releases r WHERE version = $1 AND EXISTS (SELECT FROM update_offers o WHERE o.version = r.version AND o.device_id = $2) FOR UPDATE",
     )
-    .bind(&report.version)
+    .bind(version)
     .bind(device)
     .fetch_optional(&mut *transaction)
     .await?
@@ -237,9 +260,9 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
          WHERE (update_results.failed, update_results.reason) IS DISTINCT FROM ($3, $4)",
     )
     .bind(device)
-    .bind(&report.version)
+    .bind(version)
     .bind(failed)
-    .bind(&reason)
+    .bind(reason)
     .execute(&mut *transaction)
     .await?;
     if changed.rows_affected() == 0 {
@@ -247,7 +270,7 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
     }
     let target: String = sqlx::query_scalar("UPDATE devices SET started_update = NULLIF(started_update, $2) WHERE id = $1 RETURNING rustdesk_id")
         .bind(device)
-        .bind(&report.version)
+        .bind(version)
         .fetch_one(&mut *transaction)
         .await?;
     let event = Event {
@@ -255,11 +278,11 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
         action: if failed { "update.failed" } else { "update.installed" },
         scope: "devices",
         target: &target,
-        changes: json!({ "version": report.version, "reason": reason }),
+        changes: json!({ "version": version, "reason": reason }),
     };
     audit::record(&mut transaction, event).await?;
     if let Rule::Staged { max_failures, .. } = policy.rule {
-        pause_after_failures(&mut transaction, &report.version, max_failures).await?;
+        pause_after_failures(&mut transaction, version, max_failures).await?;
     }
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)

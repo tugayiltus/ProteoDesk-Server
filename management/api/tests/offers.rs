@@ -320,6 +320,34 @@ async fn a_failed_device_tries_again_only_after_a_decision(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_device_that_stays_old_is_no_success(pool: PgPool) {
+    let lab = Lab::enrolled(&pool).await;
+    release(&pool, "1.5.5", "stable", false).await;
+    others(&pool, "1.5.5", 2, true, true).await;
+    set(&lab, "stable", staged(&lab, 10).await).await;
+    assert_eq!(offered(&lab).await, "1.5.5");
+    assert_eq!(report(&lab, "1.5.5", "installed", "").await, StatusCode::NO_CONTENT);
+    // The same or a newer version fits to the report, and an unknown one says nothing.
+    for version in ["1.5.5", "1.5.6", "newest"] {
+        assert_eq!(ask(&lab, version, MSI).await["updates"], "none", "{version}");
+    }
+    assert_eq!(lab.events("update.failed").await, [] as [Value; 0]);
+    assert_eq!(first_release(&lab).await["paused"], false);
+
+    // It would take the same release for ever. So it counts as the third failure.
+    for _ in 0..2 {
+        assert_eq!(offered(&lab).await, Value::Null);
+    }
+    let failure = json!({ "version": "1.5.5", "reason": "The device still has version 1.5.4" });
+    assert_eq!(lab.events("update.failed").await, [failure]);
+    let state = first_release(&lab).await;
+    assert_eq!((&state["paused"], &state["installed"], &state["failed"]), (&json!(true), &json!(0), &json!(3)));
+    // Resuming lets it try once more.
+    assert_eq!(change(&lab.root, "1.5.5", json!({ "paused": false })).await, StatusCode::NO_CONTENT);
+    assert_eq!(offered(&lab).await, "1.5.5");
+}
+
+#[sqlx::test]
 async fn a_withdrawn_release_is_not_offered(pool: PgPool) {
     let lab = Lab::enrolled(&pool).await;
     release(&pool, "1.5.5", "stable", false).await;
