@@ -91,20 +91,23 @@ fn is_time(text: &str) -> bool {
     text.split_once(':').is_some_and(|(hour, minute)| number(hour, 24) && number(minute, 60))
 }
 
+/// The days count from Monday as 1. The window can end on the next day, so any two times fit that are different.
+pub fn check_window(days: &[u8], from: &str, to: &str) -> Result<(), ApiError> {
+    let distinct = days.iter().enumerate().all(|(index, day)| !days[..index].contains(day));
+    if days.is_empty() || !distinct || !days.iter().all(|day| (1..=DAYS_PER_WEEK).contains(day)) {
+        return Err(ApiError::BadRequest("The window needs different days from 1 to 7"));
+    }
+    if !is_time(from) || !is_time(to) || from == to {
+        return Err(ApiError::BadRequest("The window needs two different times like 22:30"));
+    }
+    Ok(())
+}
+
 impl Policy {
     async fn check(&self, connection: &mut PgConnection) -> Result<(), ApiError> {
         match &self.rule {
             Rule::Pinned { version } if !is_version(version) => Err(WRONG_VERSION),
-            Rule::Scheduled { days, from, to } => {
-                let distinct = days.iter().enumerate().all(|(index, day)| !days[..index].contains(day));
-                if days.is_empty() || !distinct || !days.iter().all(|day| (1..=DAYS_PER_WEEK).contains(day)) {
-                    return Err(ApiError::BadRequest("The window needs different days from 1 to 7"));
-                }
-                if !is_time(from) || !is_time(to) || from == to {
-                    return Err(ApiError::BadRequest("The window needs two different times like 22:30"));
-                }
-                Ok(())
-            }
+            Rule::Scheduled { days, from, to } => check_window(days, from, to),
             Rule::Staged {
                 pilot_group_id,
                 percent,

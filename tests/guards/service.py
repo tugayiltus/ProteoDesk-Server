@@ -622,7 +622,7 @@ HELPER_MUTANTS = {
     "helper service: history for others": ("server_updates.rs", "pub async fn history(_: Admin, ", "pub async fn history("),
     "helper service: check for others": ("server_updates.rs", "pub async fn check(_: Admin, ", "pub async fn check("),
     "helper service: orders without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, event).await?;', 'let _ = event.changes;'),
-    "helper service: refusals without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, refused).await?;', 'let _ = refused;'),
+    "helper service: refusals without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, refused).await', '{\n        let _ = (pool, refused);\n        Ok(())\n    }'),
     "helper service: approval by the service": ("server_updates.rs", '"accept_lasting_changes": accepted, "by"', '"accept_lasting_changes": true, "by"'),
     "helper: old backups": ("server_update.rs", "if OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR && !accept_old_backup {", "if false {"),
     "helper: root cannot go back late": ("server_update.rs", "if OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR && !accept_old_backup {", "if OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR {"),
@@ -630,9 +630,27 @@ HELPER_MUTANTS = {
 }
 MUTANTS |= HELPER_MUTANTS
 
+# When an administrator may update the server (ADR-0027).
+WINDOW_MUTANTS = {
+    "window: not asked": ("server_updates.rs", "if let Some(refusal) = maintenance::refusal(&pool).await? {", "if let Some(refusal) = None::<String> {"),
+    "window: no reason needed": ("server_updates.rs", "if reason.trim().is_empty() {", "if false {"),
+    "window: refusal without a record": ("server_updates.rs", "refused(&pool, admin.actor(), &version, &refusal).await?;", ""),
+    "window: reason without a record": ("server_updates.rs", 'changes["outside_window"] = json!(reason);', "let _ = reason;"),
+    "window: always open": ("maintenance.rs", "if is_open(pool, &window, OffsetDateTime::now_utc()).await? {", "if true {"),
+    "window: time zone ignored": ("maintenance.rs", "clock.assume_utc()", "now"),
+    "window: unknown time zone": ("maintenance.rs", "if !exists {", "if false {"),
+    "window: any days and times": ("maintenance.rs", "updates::check_window(days, from, to)?;", ""),
+    "window: change without a record": ("maintenance.rs", "audit::record(&mut transaction, event).await?;", "let _ = event;"),
+    "window: change by others": ("maintenance.rs", "pub async fn set_window(admin: Admin,", "pub async fn set_window(admin: crate::sessions::Staff,"),
+    "window: shown to others": ("maintenance.rs", "pub async fn window(_: Admin, ", "pub async fn window("),
+}
+MUTANTS |= WINDOW_MUTANTS
+
 
 def test_file(name: str) -> str:
     """The test file that must catch a mutant."""
+    if name in WINDOW_MUTANTS:
+        return "server_updates"
     if name in HELPER_MUTANTS:
         return "server_updates" if name.startswith("helper service: ") else "server_update"
     if name in TOKEN_MUTANTS:

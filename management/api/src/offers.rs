@@ -54,7 +54,7 @@ fn minutes(time: &str) -> Option<u16> {
 }
 
 /// Whether the window is open. The part after midnight belongs to the day on which the window started.
-fn is_open(days: &[u8], from: &str, to: &str, now: OffsetDateTime) -> bool {
+pub fn is_open(days: &[u8], from: &str, to: &str, now: OffsetDateTime) -> bool {
     let (Some(from), Some(to)) = (minutes(from), minutes(to)) else {
         return false;
     };
