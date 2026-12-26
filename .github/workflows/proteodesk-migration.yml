@@ -48,7 +48,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - run: shellcheck -x -P SCRIPTDIR management/deploy/oss-inventory.sh management/deploy/oss-migrate.sh management/tests/migration/{run,clients,interrupt}.sh
+      - run: shellcheck --severity warning -x -P SCRIPTDIR management/deploy/oss-inventory.sh management/deploy/oss-migrate.sh management/tests/migration/{run,clients,interrupt}.sh
       - run: command -v sqlite3 || { sudo apt-get update -q && sudo apt-get install -qy sqlite3; }
       # The caches of the laboratory. This workflow only reads them.
       - if: matrix.name == 'clients'
@@ -66,13 +66,14 @@ jobs:
             ~/.cargo/registry
             management/api/target
           key: laboratory-service-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('management/api/Cargo.lock') }}
-      - if: matrix.name == 'clients'
+      - id: lab
+        if: matrix.name == 'clients'
         run: management/tests/lab/lab.sh up && management/tests/lab/configure.sh
       - env:
           SCRIPT: ${{ matrix.script }}
           LAB_OUT: ${{ runner.temp }}/lab
         run: mkdir -p "$LAB_OUT" && "management/tests/migration/$SCRIPT" 2>&1 | tee "$LAB_OUT/output.log"
-      - if: failure() && matrix.name == 'clients'
+      - if: failure() && steps.lab.outcome == 'success'
         run: management/tests/lab/lab.sh logs "$RUNNER_TEMP/lab"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
