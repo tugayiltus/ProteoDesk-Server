@@ -338,19 +338,28 @@ check 'sqlite3 reads the database without the rights of root, beside no other fi
 broken 'sqlite3 reads the database without the rights of root' unprotected users_of_sqlite
 sudo tee "$area/bin/hbbs" >/dev/null <<END
 #!/bin/sh
-echo "\$(id -u) \$(id -g) \$(id -G) \$(wc -l </proc/net/route)" >>"$area/users"
+echo "\$(id -u) \$(id -g) \$(id -G) \$(wc -l </proc/net/route) \$(cut -d ' ' -f 6 /proc/self/stat)" >>"$area/users"
 echo 'hbbs 1.2.3'
 END
 sudo chmod 755 "$area/bin/hbbs"
-user_of_hbbs() { # Without a network the list of routes has only its header.
+user_of_hbbs() { # Without a network the list of routes has only its header. The number of a session from outside is 0.
     sudo install -m 666 /dev/null "$area/users"
     inventory --source "$old" --hbbs-program "$area/bin/hbbs" && says 'version: 1.2.3' || return 1
-    local user group groups routes
-    read -r user group groups routes <"$area/users"
-    [ "$user" -ge 2000000000 ] && is "$group $groups $routes" "$user $user 1"
+    local user group groups routes session
+    read -r user group groups routes session <"$area/users"
+    [ "$user" -ge 2000000000 ] && [ "$session" -gt 0 ] && is "$group $groups $routes" "$user $user 1"
 }
-check 'the old hbbs tells its version without the rights of root and without a network' user_of_hbbs
+check 'the old hbbs tells its version without the rights of root, a network and a terminal' user_of_hbbs
 broken 'the old hbbs tells its version without the rights of root' unprotected user_of_hbbs
+sudo tee "$area/bin/hbbs" >/dev/null <<'END'
+#!/bin/sh
+trap '' TERM
+sleep 30
+echo 'hbbs 1.2.3'
+END
+hbbs_is_stopped() { inventory --source "$old" --hbbs-program "$area/bin/hbbs" && says 'version: unknown'; }
+check 'an old hbbs that does not end is stopped' hbbs_is_stopped
+broken 'an old hbbs that does not end is stopped' unprotected hbbs_is_stopped
 sudo mkdir /run/proteodesk-look.999999999.killed
 check 'an inventory after one that was killed' inventory --source "$old"
 check 'leaves no copy behind' is "$(sudo find /run -maxdepth 1 -name 'proteodesk-look.*')" ''

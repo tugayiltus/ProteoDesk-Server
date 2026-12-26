@@ -26,6 +26,7 @@ look_user=''
 LOOKS=/run/proteodesk-look
 # How long the program of the old server may take to tell its version.
 PROGRAM_SECONDS=10
+VERSION_BYTES=4096
 COPY_ATTEMPTS=10
 
 declare -A options=()     # "hbbs:port" and so on, only what somebody set
@@ -342,14 +343,15 @@ read_container() { # hbbs or hbbr, container, folder
     rm -f "$environment"
     [ "$program" = hbbr ] || version=$(version_of docker run --rm --network none --entrypoint hbbs "$(inspect "$container" '{{.Image}}')")
 }
-# The program of the old server may belong to its user, so it gets no rights, no network and no sight of other processes.
+# The program of the old server may belong to its user, so it gets no rights, no network, no terminal and no sight of other
+# processes. "timeout" is the first process in there and keeps the rights of root: when it ends, nothing of the program stays.
 run_without_rights() { # command...
-    timeout "$PROGRAM_SECONDS" unshare --net --ipc --pid --fork --kill-child --mount-proc \
+    unshare --net --ipc --pid --fork --kill-child --mount-proc timeout --signal=KILL "$PROGRAM_SECONDS" setsid --wait \
         setpriv --reuid "$look_user" --regid "$look_user" --clear-groups --no-new-privs env -i "PATH=$PATH" "$@" </dev/null
 }
 version_of() { # command...
     local text
-    text=$("$@" --version 2>/dev/null) || text=''
+    text=$("$@" --version 2>/dev/null | head -c "$VERSION_BYTES") || text=''
     [[ $text =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] && echo "${BASH_REMATCH[1]}" || echo unknown
 }
 
