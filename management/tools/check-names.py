@@ -14,6 +14,7 @@ NAMES = re.compile(r"rustdesk|purslane|carriez|open-trade|flutter_hbb", re.IGNOR
 # Texts that are allowed as often as needed in the files of the pattern.
 TEXTS = [
     ("management/*", r"rustdesk_id", "name of the identifier in the protocol, the database and the interface"),
+    ("tests/guards/*", r"rustdesk_id", "code that a guard changes"),
     ("Cargo.*", r"https://github\.com/(rustdesk-org|open-trade)/[\w-]+", "source of a third-party library"),
     (".gitmodules", r"https://github\.com/rustdesk/hbb_common", "source of a third-party library"),
     ("src/*", r"https://github\.com/rustdesk/rustdesk-server/issues/\d+", "report that explains the code"),
@@ -26,6 +27,7 @@ MIGRATION = "migration that has already run, never edited"
 # Number of the other mentions in a file. A different number is an error, so that the list stays true.
 PLACES = {
     ".github/workflows/build.yaml": (21, "workflow of the original project, switched off and not edited"),
+    ".github/workflows/proteodesk-migration.yml": (1, STOCK),
     "Cargo.toml": (3, CREDIT + ", and a report that explains a dependency"),
     "README.md": (5, CREDIT),
     "SECURITY.md": (3, "where to report a problem that is also in the original"),
@@ -40,25 +42,24 @@ PLACES = {
     "management/contracts/compatibility.md": (1, STOCK),
     "management/contracts/device-api.yaml": (3, "contract between client and service"),
     "management/contracts/internal-api.yaml": (1, "contract between hbbs and service"),
+    "management/deploy/oss-inventory.sh": (3, STOCK),
+    "management/deploy/oss-migrate.sh": (4, STOCK + ", and the name of its backup"),
+    "management/deploy/oss-source.sh": (6, STOCK),
+    "management/tests/migration/clients.sh": (6, "program of the stock clients"),
+    "management/tests/migration/common.sh": (2, "image of the stock server"),
+    "management/tests/migration/run.sh": (1, "name of the backup of a stock server"),
     "management/web/app/invite/page.tsx": (1, STOCK),
     "src/common.rs": (2, CREDIT),
 }
 
 # Open: files that other branches change now. They are looked at later, then this group goes away.
 OPEN = [
-    "management/deploy/*",
+    "management/deploy/[!o]*",  # All but oss-*.
     "management/tests/installation/*",
     "management/tests/lab/*",
-    "management/tests/migration/*",
     "management/tests/recovery/*",
     "management/tests/standalone/*",
     ".github/workflows/proteodesk-installation.yml",
-    ".github/workflows/proteodesk-migration.yml",
-    "management/api/src/import.rs",
-    "management/api/src/lib.rs",
-    "management/api/src/main.rs",
-    "management/api/tests/import.rs",
-    "tests/guards/service.py",
 ]
 
 
