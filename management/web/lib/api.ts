@@ -222,6 +222,25 @@ const INSTALLED = z.object({
   last_seen_at: z.string(),
 });
 const VERSION = z.object({ version: z.string(), devices: z.number(), outdated: z.number() });
+const RELEASE = z.object({
+  version: z.string(),
+  channel: z.enum(["stable", "beta", "preview"]),
+  manifest: z.object({ security: z.boolean() }),
+  added_at: z.string(),
+  approved: z.boolean(),
+  paused: z.boolean(),
+  /** The newest signed list no longer names it. */
+  withdrawn: z.boolean(),
+  installed: z.number(),
+  failed: z.number(),
+});
+const UPDATE_RESULT = z.object({
+  rustdesk_id: z.string(),
+  version: z.string(),
+  failed: z.boolean(),
+  reason: z.string(),
+  at: z.string(),
+});
 const VERSION_CHANGE = z.object({
   id: z.number(),
   at: z.string(),
@@ -369,6 +388,9 @@ export type PolicyTarget = `/${"devices" | "device-groups"}/${string}` | typeof 
 export const ALL_DEVICES = "";
 /** Empty parts are not used. */
 export type InstalledFilter = Record<"device" | "os" | "version" | "device_group_id" | "state", string>;
+export type Release = z.infer<typeof RELEASE>;
+/** Resuming also forgets the failures, so that these devices try again. */
+export type ReleaseChange = { approved: boolean } | { paused: boolean };
 export type Page<T> = { total: number; items: T[] };
 export type Strategy = z.infer<typeof STRATEGY>;
 export type Option = z.infer<typeof OPTION>;
@@ -596,6 +618,15 @@ export const api = {
     const text = parts.map(([name, value]) => `&${name}=${encodeURIComponent(value.trim())}`).join("");
     return readPage("/updates/devices", INSTALLED, page, text);
   },
+  releases: (page: number) => readPage("/updates/releases", RELEASE, page),
+  addRelease: (version: string) => call("POST", "/updates/releases", { version }),
+  /** Withdraws the releases that the bundle in the update folder no longer names. */
+  refreshReleases: () => call("POST", "/updates/metadata"),
+  changeRelease: (version: string, change: ReleaseChange) =>
+    call("PATCH", `/updates/releases/${encodeURIComponent(version)}`, change),
+  updateResults: (page: number, onlyFailed: boolean) =>
+    readPage("/updates/results", UPDATE_RESULT, page, onlyFailed ? "&failed=true" : ""),
+  startUpdate: (id: string, version: string) => call("POST", `/devices/${id}/update`, { version }),
   versionHistory: readLog("updates/history", VERSION_CHANGE),
   retention: async () => RETENTION.parse(await call("GET", "/log-retention")),
   setRetention: (days: string) => call("PUT", "/log-retention", { days: Number(days) }),

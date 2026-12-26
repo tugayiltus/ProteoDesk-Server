@@ -63,9 +63,12 @@ test("policies come from the device, its group or everywhere, and old versions a
   await row.getByRole("button", { name: `Update policy: ${device}` }).click();
   await expect(dialog).toContainText("In a time window, from its device group");
   await mode.selectOption("Pinned to one version");
-  await dialog.getByLabel("Version").fill("1.5.4");
+  await dialog.getByLabel("Version", { exact: true }).fill("1.5.4");
   await dialog.getByRole("button", { name: "Save policy" }).click();
   await expect(dialog).toContainText("Pinned to one version, from this device");
+  await dialog.getByLabel("Version to install").fill("9.9.9");
+  await dialog.getByRole("button", { name: "Start update" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
   await expectAccessible(page);
   await page.keyboard.press("Escape");
   await expect(row).toContainText("Up to date");
@@ -84,4 +87,69 @@ test("policies come from the device, its group or everywhere, and old versions a
   await expect(page.getByRole("row").nth(1)).toContainText("1.5.4");
   await expect(page.getByRole("row")).toHaveCount(3);
   await expectAccessible(page);
+});
+
+test("an administrator approves, stops and resumes a release", async ({ page }) => {
+  // The service of these tests has no signed release, so the list comes from here.
+  const release = {
+    version: "1.5.6",
+    channel: "stable",
+    manifest: { security: true },
+    added_at: "2026-12-26T01:00:00Z",
+    approved: false,
+    paused: false,
+    withdrawn: false,
+    installed: 4,
+    failed: 1,
+  };
+  const old = { ...release, version: "1.5.5", manifest: { security: false }, withdrawn: true };
+  await page.route("**/admin/v1/updates/releases?*", (route) =>
+    route.fulfill({ json: { total: 2, items: [release, old] } }),
+  );
+  await page.route("**/admin/v1/updates/releases/1.5.6", async (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    Object.assign(release, route.request().postDataJSON());
+    await route.fulfill({ status: 204 });
+  });
+  const result = {
+    rustdesk_id: "broken-pc",
+    version: "1.5.6",
+    failed: true,
+    reason: "disk full",
+    at: release.added_at,
+  };
+  const good = { ...result, rustdesk_id: "good-pc", failed: false, reason: "" };
+  await page.route("**/admin/v1/updates/results?*", (route) => {
+    const items = route.request().url().includes("failed=true") ? [result] : [result, good];
+    return route.fulfill({ json: { total: items.length, items } });
+  });
+  await signIn(page, ADMIN);
+  await goTo(page, "Updates");
+
+  const releases = page.getByRole("region", { name: "Releases" });
+  const row = releases.getByRole("row").filter({ hasText: "1.5.6" });
+  await expect(row).toContainText("Security");
+  await expect(row).toContainText("Not approved");
+  await row.getByRole("button", { name: "Approve: 1.5.6" }).click();
+  await expect(row.getByRole("button", { name: "Remove approval: 1.5.6" })).toBeVisible();
+  await row.getByRole("button", { name: "Pause: 1.5.6" }).click();
+  await expect(row).toContainText("Paused");
+  await row.getByRole("button", { name: "Resume: 1.5.6" }).click();
+  await expect(row).toContainText("Approved");
+  const withdrawn = releases.getByRole("row").filter({ hasText: "1.5.5" });
+  await expect(withdrawn).toContainText("Withdrawn");
+  await expect(withdrawn.getByRole("button")).toHaveCount(0);
+
+  const results = page.getByRole("region", { name: "Update results" });
+  await expect(results.getByRole("row")).toHaveCount(3);
+  await results.getByRole("checkbox", { name: "Only failed updates" }).click();
+  await expect(results.getByRole("row")).toHaveCount(2);
+  await expect(results.getByRole("row").nth(1)).toContainText("disk full");
+  await expectAccessible(page);
+
+  // The service itself answers here: it has no folder with releases.
+  await page.unroute("**/admin/v1/updates/releases?*");
+  await releases.getByLabel("Version in the update folder").fill("1.5.6");
+  await releases.getByRole("button", { name: "Add release" }).click();
+  await expect(releases.getByRole("alert")).toContainText("No update folder is configured");
 });

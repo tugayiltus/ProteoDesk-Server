@@ -20,8 +20,10 @@ mod http;
 mod logs;
 mod mail;
 mod notes;
+mod offers;
 mod openid;
 mod providers;
+pub mod releases;
 pub mod retention;
 mod saved_passwords;
 mod second_factor;
@@ -114,6 +116,11 @@ pub fn router(pool: PgPool) -> Router {
         .route("/device-groups/{id}/update-policy", get(updates::of_group).put(updates::set_for_group))
         .route("/devices/{id}/update-policy", get(updates::of_device).put(updates::set_for_device))
         .route("/updates/expected", get(updates::expected).put(updates::expect))
+        .route("/updates/releases", get(releases::list).post(releases::import))
+        .route("/updates/releases/{version}", patch(offers::change))
+        .route("/updates/metadata", post(releases::refresh))
+        .route("/updates/results", get(offers::results))
+        .route("/devices/{id}/update", post(offers::start))
         .route("/updates/devices", get(updates::installed))
         .route("/updates/versions", get(updates::versions))
         .route("/updates/history", get(events::list::<updates::VersionRow>))
@@ -158,7 +165,9 @@ pub fn router(pool: PgPool) -> Router {
         .route("/devices/deploy", post(enrollment::deploy))
         .route("/devices/cli", post(enrollment::assign))
         .route("/devices/challenge", post(device_proof::challenge))
-        .route("/devices/update-check", post(device_proof::update_check))
+        .route("/devices/update-check", post(offers::check))
+        .route("/devices/update-file", post(offers::file))
+        .route("/devices/update-result", post(offers::result))
         .route("/devices/pending", post(strategies::pending))
         .route("/devices/result", post(strategies::result))
         .route("/ab/settings", post(address_books::settings))
@@ -227,6 +236,11 @@ pub fn accept_devices(router: Router, address: &str) -> anyhow::Result<Router> {
         "the public address must be https:// and a host in lower case, without a path or final slash"
     );
     Ok(router.layer(Extension(device_proof::PublicAddress(address.to_owned()))))
+}
+
+/// Takes releases from this folder and checks them against this root of trust (ADR-0023).
+pub fn keep_releases(router: Router, source: releases::Source) -> Router {
+    router.layer(Extension(Arc::new(source)))
 }
 
 /// Uses the client address that a trusted proxy reports in the last X-Forwarded-For entry.
