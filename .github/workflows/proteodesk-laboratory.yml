@@ -1,6 +1,6 @@
 name: proteodesk-laboratory
 
-# Stock clients in containers against the servers and the management service. Slow, so it runs at night and by hand.
+# Stock clients, and one built from source, in containers against the servers and the management service. Slow, so it runs at night and by hand.
 on:
   schedule:
     - cron: "0 3 * * *"
@@ -50,8 +50,32 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         run: management/tests/lab/build-hbbs.sh
 
+  client:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        env:
+          # The script names the commit of the client, and the commit fixes its lockfile.
+          KEY: laboratory-client-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
+        run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/client
+          key: ${{ steps.key.outputs.key }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: management/tests/lab/build-client.sh
+
   laboratory:
-    needs: hbbs
+    needs: [hbbs, client]
+    # Without the built client, the checks with stock clients still run and the others fail.
+    if: ${{ !cancelled() && needs.hbbs.result == 'success' }}
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04-arm # The pinned client package and images are arm64.
     timeout-minutes: 60
@@ -77,6 +101,15 @@ jobs:
             command: ./management.sh python3 saved_password.py
           - name: admission
             command: ./management.sh python3 admission.py
+          - name: strategy
+            built: true
+            command: ./management.sh python3 strategy.py
+          - name: logs
+            built: true
+            command: ./management.sh python3 logs.py
+          - name: device-id
+            built: true
+            command: ./management.sh python3 device_id.py
     env:
       LAB_OUT: ${{ github.workspace }}/management/tests/lab/target/results
       PICTURES: ${{ github.workspace }}/management/tests/lab/target/results
@@ -101,8 +134,16 @@ jobs:
           path: management/tests/lab/target/hbbs
           key: ${{ needs.hbbs.outputs.key }}
           fail-on-cache-miss: true
+      - if: matrix.built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/client
+          key: ${{ needs.client.outputs.key }}
+          fail-on-cache-miss: true
       - run: mkdir -p "$LAB_OUT"
       - run: ./lab.sh up
+      - if: matrix.built
+        run: ./lab.sh built
       - run: ./configure.sh
       - run: (${{ matrix.command }}) 2>&1 | tee "$LAB_OUT/output.log"
       - if: failure()
