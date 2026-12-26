@@ -1,6 +1,6 @@
 """Check disconnect orders, file transfers and alarms of the built client with the changed hbbs and the real service.
 
-Usage: management.sh python3 logs.py
+Usage: [PICTURES=folder] management.sh python3 logs.py
 Run after lab.sh up, build-client.sh, build-hbbs.sh, lab.sh built and configure.sh.
 The file window is used with the mouse, so the positions belong to the 1280x800 screen of the laboratory.
 """
@@ -12,9 +12,10 @@ import sys
 import time
 import urllib.error
 
-from admission import CONTROLLER, close, hbbs, sh, sign_in, start, types, wait
+from admission import CONTROLLER, client_log, close, hbbs, sh, sign_in, start, types, wait
 from enroll import Console, check, failures, rustdesk
 from strategy import ADDRESS, TARGET, restart, trust_certificate
+from window import picture
 
 NETWORK = "proteodesk-lab_lab"
 ORDER_SECONDS = 60
@@ -118,6 +119,7 @@ def main() -> int:
     check("a file reaches the target", wait(lambda: sh(TARGET, "cat /root/from-controller.txt") == "controller"), "")
     # The list of the target now starts with the file that was sent.
     sh(TARGET, "mv /root/from-controller.txt /tmp/")
+    picture("files-sent")
     click("934 180", REMOTE_FILE, RECEIVE)
     check("a file reaches the controller", wait(lambda: sh(CONTROLLER, "cat /root/from-target.txt") == "target"), "")
     check("both are in the log", wait(lambda: len(rows("files")) == 2), "")
@@ -127,8 +129,16 @@ def main() -> int:
 
     print("# interrupted transfer", flush=True)
     sh(CONTROLLER, "rm -f /root/*; head -c 3000000000 /dev/zero > /root/big.bin")
-    click("448 180", LOCAL_FILE, SEND)
-    check("the large file is in the log", wait(lambda: len(rows("files")) == 3), "")
+    picture("large-before")
+    click("448 180")
+    picture("large-listed")
+    click(LOCAL_FILE)
+    picture("large-selected")
+    click(SEND)
+    picture("large-sent")
+    logged = wait(lambda: len(rows("files")) == 3)
+    picture("large-waited")
+    check("the large file is in the log", logged, client_log(CONTROLLER)[-1500:] if not logged else "")
     refusal = order(session)
     check("the order is taken during the transfer", refusal == "", refusal)
     check("the target confirms it", wait(lambda: record(session)["disconnect"] == "confirmed", 40), record(session)["disconnect"])
