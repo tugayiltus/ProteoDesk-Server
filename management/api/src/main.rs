@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use proteodesk_management::vault::{self, KEY_FILE, Keyring};
 use proteodesk_management::{
-    accept_devices, accept_service, accounts, ask_helper, behind_proxy, directory, keep_releases, keep_secrets, limit_books, releases, retention, router,
+    accept_devices, accept_service, accounts, ask_helper, behind_proxy, directory, import, keep_releases, keep_secrets, limit_books, releases, retention, router,
     trust_mail_server, trust_providers,
 };
 use sqlx::PgPool;
@@ -21,7 +21,8 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:21114";
 /// How many new connections may wait until they are accepted. When more devices come back at once, for example after a
 /// restart, the system drops their connections and they try again a second later. `net.core.somaxconn` can lower it.
 const WAITING_CONNECTIONS: u32 = 4096;
-const USAGE: &str = "usage: proteodesk-management serve | setup-code | recover-admin USER-NAME | secrets-key | reseal-secrets";
+const USAGE: &str = "usage: proteodesk-management serve | setup-code | recover-admin USER-NAME | secrets-key | reseal-secrets | \
+                     import-devices USER-NAME [--check] < LIST";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -32,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     if !matches!(
         arguments[..],
-        ["serve" | "setup-code" | "secrets-key" | "reseal-secrets"] | ["recover-admin", _]
+        ["serve" | "setup-code" | "secrets-key" | "reseal-secrets"] | ["recover-admin", _] | ["import-devices", _] | ["import-devices", _, "--check"]
     ) {
         bail!(USAGE);
     }
@@ -54,6 +55,11 @@ async fn main() -> anyhow::Result<()> {
         }
         ["recover-admin", username] => {
             println!("{}", accounts::issue_recovery_code(&pool, username).await?);
+            return Ok(());
+        }
+        ["import-devices", owner, ref check @ ..] => {
+            let list = io::read_to_string(io::stdin()).context("cannot read the list of devices")?;
+            println!("{}", import::devices(&pool, owner, &list, !check.is_empty()).await?);
             return Ok(());
         }
         ["reseal-secrets"] => {
