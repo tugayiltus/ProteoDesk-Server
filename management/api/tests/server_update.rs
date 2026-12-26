@@ -21,7 +21,7 @@ const BEFORE: &str = "PROTEODESK_HBBS_IMAGE=example.org/proteodesk-hbbs@sha256:o
     PROTEODESK_MANAGEMENT_IMAGE=example.org/proteodesk-management@sha256:old\nPROTEODESK_VERSION=1.5.4\n";
 const MIGRATION: i64 = 19;
 const NEW_MIGRATION: i64 = 20;
-const STEPS: [&str; 6] = ["check_space", "back_up", "test_backup", "fetch", "replace 1.5.5", "check_health"];
+const STEPS: [&str; 6] = ["check_space", "fetch", "back_up", "test_backup", "replace 1.5.5", "check_health"];
 /// Long enough for a slow computer. A test that works never waits for it.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -263,8 +263,8 @@ async fn a_lasting_change_needs_its_own_approval() {
 }
 
 #[tokio::test]
-async fn a_failure_before_the_replacement_leaves_everything() {
-    for broken in ["check_space", "back_up", "test_backup", "compare_backup", "fetch"] {
+async fn a_failure_before_the_backup_leaves_everything() {
+    for broken in ["check_space", "fetch"] {
         let host = Host::new().await;
         host.server.breaks(&[broken]);
         host.apply(Uuid::new_v4()).await;
@@ -284,21 +284,24 @@ async fn a_failure_before_the_replacement_leaves_everything() {
 
 #[tokio::test]
 async fn a_failure_after_it_brings_the_old_version_back() {
-    for broken in ["replace 1.5.5", "check_health"] {
+    for broken in ["back_up", "test_backup", "compare_backup", "replace 1.5.5", "check_health"] {
         for migrates in [false, true] {
             let host = Host::new().await;
             host.server.breaks(&[broken]);
             host.server.0.lock().unwrap().migrates = migrates;
             host.apply(Uuid::new_v4()).await;
             let run = host.ended().await;
-            assert_eq!(
-                (&run["outcome"], &run["reason"]),
-                (&json!("recovered"), &json!(format!("{broken} does not work")))
-            );
+            let reason = if broken == "compare_backup" {
+                "the backup is not complete".to_owned()
+            } else {
+                format!("{broken} does not work")
+            };
+            assert_eq!((&run["outcome"], &run["reason"]), (&json!("recovered"), &json!(reason)));
             assert_eq!(host.server.images().await.unwrap().text(), BEFORE);
             // New data stays when the database did not change.
             let calls = host.server.calls();
-            assert_eq!(calls.contains(&"restore".to_owned()), migrates, "{calls:?}");
+            let was_replaced = calls.contains(&"replace 1.5.5".to_owned());
+            assert_eq!(calls.contains(&"restore".to_owned()), migrates && was_replaced, "{calls:?}");
             assert!(calls.ends_with(&["replace 1.5.4".to_owned(), "check_old_health".to_owned()]), "{calls:?}");
         }
     }
@@ -337,6 +340,7 @@ async fn an_administrator_can_go_back() {
 async fn an_interrupted_update_has_an_end() {
     for (step, outcome) in [
         ("fetch", "failed"),
+        ("back_up", "recovered"),
         ("replace", "recovered"),
         ("check_health", "recovered"),
         ("go_back", "recovered"),
