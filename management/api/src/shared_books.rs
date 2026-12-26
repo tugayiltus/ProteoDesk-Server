@@ -70,7 +70,7 @@ impl Book {
 fn valid_name(input: &str) -> Result<&str, ApiError> {
     let name = accounts::printable_name(input).ok_or(ApiError::BadRequest("The address book name must have 1 to 128 characters"))?;
     if CLIENT_BOOKS.contains(&name.to_lowercase().as_str()) {
-        return Err(ApiError::BadRequest("The RustDesk client uses this name for its own address book"));
+        return Err(ApiError::BadRequest("The client uses this name for its own address book"));
     }
     Ok(name)
 }

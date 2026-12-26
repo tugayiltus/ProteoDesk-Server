@@ -91,7 +91,7 @@ export function BookPasswords({ book }: { book: AddressBook }) {
       </h2>
       <p className="text-sm text-muted-foreground">
         A device uses its own password first and then the one for the whole address book. Passwords of single devices
-        are changed in the RustDesk client.
+        are changed in the client.
       </p>
       <ErrorMessage error={remove.error ?? passwords.error} />
       <ul className="grid gap-2 text-sm">

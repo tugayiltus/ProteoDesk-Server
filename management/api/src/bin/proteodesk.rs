@@ -1,4 +1,4 @@
-//! Command line tool for scripts. It uses the same route as `rustdesk --assign`, but works
+//! Command line tool for scripts. It uses the same route as `--assign` of the client, but works
 //! from any computer. The token comes from the environment, because other people on the
 //! computer can read the arguments of a process.
 
@@ -15,7 +15,7 @@ use ureq::http::Uri;
 use ureq::tls::{RootCerts, TlsConfig};
 
 const USAGE: &str = "\
-usage: proteodesk assign <RustDesk ID> [options]
+usage: proteodesk assign <device ID> [options]
 
   --user <name>            new owner of the device
   --device-group <name>    new device group

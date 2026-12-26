@@ -1,0 +1,65 @@
+#!/bin/sh
+
+# PROVIDE: proteodesk_hbbr
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+#
+# Add the following lines to /etc/rc.conf.local or /etc/rc.conf
+# to enable this service:
+#
+# proteodesk_hbbr_enable (bool):            Set to NO by default.
+#               Set it to YES to enable proteodesk_hbbr.
+# proteodesk_hbbr_args (string):            Set extra arguments to pass to proteodesk_hbbr
+#               Default is "-k _".
+# proteodesk_hbbr_user (string):            Set user that proteodesk_hbbr will run under
+#               Default is "root".
+# proteodesk_hbbr_group (string):           Set group that proteodesk_hbbr will run under
+#               Default is "wheel".
+
+. /etc/rc.subr
+
+name=proteodesk_hbbr
+desc="ProteoDesk Relay Server"
+rcvar=proteodesk_hbbr_enable
+
+load_rc_config $name
+
+: ${proteodesk_hbbr_enable:=NO}
+: ${proteodesk_hbbr_args="-k _"}
+: ${proteodesk_hbbr_user:=proteodesk}
+: ${proteodesk_hbbr_group:=proteodesk}
+
+pidfile=/var/run/proteodesk_hbbr.pid
+command=/usr/sbin/daemon
+procname=/usr/local/libexec/proteodesk-server/hbbr
+proteodesk_hbbr_chdir=/var/db/proteodesk-server
+command_args="-p ${pidfile} -o /var/log/proteodesk-hbbr.log ${procname} ${proteodesk_hbbr_args}"
+## If you want the daemon do its log over syslog comment out the above line and remove the comment from the below replacement
+#command_args="-p ${pidfile} -T ${name} ${procname} ${proteodesk_hbbr_args}"
+
+start_precmd=proteodesk_hbbr_startprecmd
+
+proteodesk_hbbr_startprecmd()
+{
+    if [ -e ${pidfile} ]; then
+        chown ${proteodesk_hbbr_user}:${proteodesk_hbbr_group} ${pidfile};
+    else
+        install -o ${proteodesk_hbbr_user} -g ${proteodesk_hbbr_group} /dev/null ${pidfile};
+    fi
+    if [ -e ${proteodesk_hbbr_chdir} ]; then
+        chown -R ${proteodesk_hbbr_user}:${proteodesk_hbbr_group} ${proteodesk_hbbr_chdir};
+        chmod -R 770 ${proteodesk_hbbr_chdir};
+    else
+        mkdir -m 770 ${proteodesk_hbbr_chdir};
+        chown ${proteodesk_hbbr_user}:${proteodesk_hbbr_group} ${proteodesk_hbbr_chdir};
+    fi
+    if [ -e /var/log/proteodesk-hbbr.log ]; then
+        chown -R ${proteodesk_hbbr_user}:${proteodesk_hbbr_group} /var/log/proteodesk-hbbr.log;
+        chmod 660 /var/log/proteodesk-hbbr.log;
+    else
+        install -o ${proteodesk_hbbr_user} -g ${proteodesk_hbbr_group} /dev/null /var/log/proteodesk-hbbr.log;
+        chmod 660 /var/log/proteodesk-hbbr.log;
+    fi
+}
+
+run_rc_command "$1"

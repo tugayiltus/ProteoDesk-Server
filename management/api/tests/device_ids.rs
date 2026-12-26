@@ -1,4 +1,4 @@
-//! Changes of a RustDesk ID (ADR-0014).
+//! Changes of a device ID (ADR-0014).
 
 mod common;
 #[path = "common/device.rs"]
