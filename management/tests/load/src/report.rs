@@ -40,7 +40,7 @@ fn times(mut times: Vec<Duration>) -> Value {
     times.sort_unstable();
     json!({
         "p50": percentile(&times, 0.50), "p95": percentile(&times, 0.95), "p99": percentile(&times, 0.99),
-        "max": times.last().copied().map(milliseconds),
+        "max": times.last().copied().map(milliseconds), "over 1 s": times.iter().filter(|time| time.as_secs() >= 1).count(),
     })
 }
 

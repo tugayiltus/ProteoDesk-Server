@@ -8,7 +8,7 @@ use serde_json::Value;
 /// All values of one row and column, one for each run.
 type Table = BTreeMap<String, Vec<(&'static str, Vec<f64>)>>;
 
-const TIMES: [&str; 4] = ["p50", "p95", "p99", "max"];
+const TIMES: [&str; 5] = ["p50", "p95", "p99", "max", "over 1 s"];
 
 fn number(value: f64) -> String {
     if value.fract() == 0.0 {
@@ -91,6 +91,7 @@ pub fn markdown(files: &[&str]) -> anyhow::Result<String> {
                 add(&mut resources, &name, "runner busy %", used["runner_busy_percent"].as_f64());
                 add(&mut resources, &name, "cores of this program", used["program_cores"].as_f64());
                 add(&mut resources, &name, "program late p99 ms", phase["program_delay"]["p99"].as_f64());
+                add(&mut resources, &name, "connections dropped", used["dropped_connections"].as_f64());
                 add(&mut resources, &name, "DB connections", used["database"]["connections"]["open"].as_f64());
                 add(&mut resources, &name, "busy DB connections", used["database"]["connections"]["active"].as_f64());
             }

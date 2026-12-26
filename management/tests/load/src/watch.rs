@@ -65,6 +65,17 @@ impl Container {
     }
 }
 
+/// Connections that the system of this container dropped because the program had not yet taken the ones before. The other
+/// side tries again after a second.
+async fn dropped(name: &str) -> anyhow::Result<u64> {
+    let pid = docker(&["inspect", "-f", "{{.State.Pid}}", name]).await?;
+    let text = std::fs::read_to_string(format!("/proc/{pid}/net/netstat"))?;
+    let mut lines = text.lines().filter(|line| line.starts_with("TcpExt:"));
+    let (names, values) = (lines.next().context("no names")?, lines.next().context("no values")?);
+    let place = names.split(' ').position(|name| name == "ListenOverflows").context("no ListenOverflows")?;
+    Ok(values.split(' ').nth(place).context("no value")?.parse()?)
+}
+
 /// Busy and all ticks of the runner.
 fn machine() -> anyhow::Result<(f64, f64)> {
     const IDLE: [usize; 2] = [3, 4];
@@ -174,6 +185,7 @@ pub struct Watch<'a> {
     containers: Arc<Vec<Container>>,
     database: Option<&'a Database>,
     before: Reading,
+    dropped: u64,
     peaks: Arc<Mutex<Vec<u64>>>,
     sampler: JoinHandle<()>,
 }
@@ -201,11 +213,13 @@ impl<'a> Watch<'a> {
                 }
             }
         });
+        let dropped = dropped(names.first().context("nothing to watch")?).await?;
         let before = Reading::take(&containers)?;
         Ok(Self {
             containers,
             database,
             before,
+            dropped,
             peaks,
             sampler,
         })
@@ -223,6 +237,10 @@ impl<'a> Watch<'a> {
                 json!({ "name": container.name, "cores": cores, "peak_mib": peak as f64 / MEBIBYTE })
             })
             .collect();
+        let dropped = match self.containers.first() {
+            Some(container) => dropped(&container.name).await?.saturating_sub(self.dropped),
+            None => 0,
+        };
         let database = match self.database {
             Some(database) => database.stop().await?,
             None => Value::Null,
@@ -230,6 +248,7 @@ impl<'a> Watch<'a> {
         Ok(json!({
             "seconds": seconds,
             "containers": containers,
+            "dropped_connections": dropped,
             "runner_busy_percent": 100.0 * (after.machine.0 - self.before.machine.0) / (after.machine.1 - self.before.machine.1),
             "program_cores": (after.own - self.before.own) / seconds,
             "database": database,
