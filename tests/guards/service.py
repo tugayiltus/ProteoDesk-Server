@@ -1,7 +1,7 @@
 """The guards of the management service and the test file that must catch each of them."""
 
 # The test file for the mutants of a source file. The default is accounts.
-TESTS = {"client.rs": "client", "devices.rs": "client", "address_books.rs": "address_book", "groups.rs": "groups", "shared_books.rs": "shared_books", "device_proof.rs": "device_proof", "strategies.rs": "strategies"}
+TESTS = {"client.rs": "client", "import.rs": "import", "devices.rs": "client", "address_books.rs": "address_book", "groups.rs": "groups", "shared_books.rs": "shared_books", "device_proof.rs": "device_proof", "strategies.rs": "strategies"}
 
 # name: (file, original text, replacement, and further pairs for a guard that stands in more than one place)
 MUTANTS = {
@@ -653,6 +653,25 @@ WINDOW_MUTANTS = {
     "window: shown to others": ("maintenance.rs", "pub async fn window(_: Admin, ", "pub async fn window("),
 }
 MUTANTS |= WINDOW_MUTANTS
+
+# The devices of an earlier server come without any trust (ADR-0004, ADR-0005).
+IMPORT_MUTANTS = {
+    "import: owner without the role": ("import.rs", " AND is_admin AND", " AND"),
+    "import: disabled owner": ("import.rs", " AND disabled_at IS NULL", ""),
+    "import: unusable IDs": ("import.rs", "!usable(&line.rustdesk_id, MAX_ID_BYTES)", "false"),
+    "import: no machine code": ("import.rs", "!usable(&line.uuid, MAX_UUID_BYTES)", "false"),
+    "import: given up IDs": ("import.rs", "WHERE NOT EXISTS (SELECT FROM former_device_ids WHERE rustdesk_id = $2)", "WHERE true"),
+    "import: IDs of waiting changes": ("import.rs", "AND NOT EXISTS (SELECT FROM device_id_changes", "AND true OR NOT EXISTS (SELECT FROM device_id_changes"),
+    "import: another machine counts as known": ("import.rs", "WHERE rustdesk_id = $1 AND uuid = $2)", "WHERE rustdesk_id = $1 AND $2 <> '')"),
+    "import: takes the ID of another machine": ("import.rs", "ON CONFLICT (rustdesk_id) DO NOTHING", "ON CONFLICT (rustdesk_id) DO UPDATE SET uuid = excluded.uuid"),
+    "import: verified at once": ("import.rs", "uuid, owner_id, last_seen_at) \\\n             SELECT $1, $2, $3, $4, least(", "uuid, owner_id, verified_at, last_seen_at) \\\n             SELECT $1, $2, $3, $4, now(), least("),
+    "import: looks online": ("import.rs", "least(to_timestamp($5), now())", "greatest(to_timestamp($5), now())"),
+    "import: no record": ("import.rs", "audit::record_own(&mut transaction, event).await?;", "let _ = event;"),
+    "import: rehearsal is real": ("import.rs", "transaction.rollback().await?;", "transaction.commit().await?;"),
+    "import: longer lines": ("import.rs", "fields.next().is_none().then_some(line)", "Some(line)"),
+    "import: half a byte": ("import.rs", "rest.is_empty().then(", "true.then("),
+}
+MUTANTS |= IMPORT_MUTANTS
 
 
 def test_file(name: str) -> str:

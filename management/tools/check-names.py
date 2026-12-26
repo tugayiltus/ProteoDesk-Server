@@ -14,6 +14,7 @@ NAMES = re.compile(r"rustdesk|purslane|carriez|open-trade|flutter_hbb", re.IGNOR
 # Texts that are allowed as often as needed in the files of the pattern.
 TEXTS = [
     ("management/*", r"rustdesk_id", "name of the identifier in the protocol, the database and the interface"),
+    ("tests/guards/*", r"rustdesk_id", "code that a guard changes"),
     ("Cargo.*", r"https://github\.com/(rustdesk-org|open-trade)/[\w-]+", "source of a third-party library"),
     (".gitmodules", r"https://github\.com/rustdesk/hbb_common", "source of a third-party library"),
     ("src/*", r"https://github\.com/rustdesk/rustdesk-server/issues/\d+", "report that explains the code"),
@@ -27,6 +28,7 @@ MIGRATION = "migration that has already run, never edited"
 # Number of the other mentions in a file. A different number is an error, so that the list stays true.
 PLACES = {
     ".github/workflows/build.yaml": (21, "workflow of the original project, switched off and not edited"),
+    ".github/workflows/proteodesk-migration.yml": (1, STOCK),
     "Cargo.toml": (3, CREDIT + ", and a report that explains a dependency"),
     "README.md": (5, CREDIT),
     "SECURITY.md": (3, "where to report a problem that is also in the original"),
@@ -62,23 +64,18 @@ PLACES = {
     "management/tests/lab/saved_password.py": (13, LAB),
     "management/tests/lab/second_factor.py": (2, LAB),
     "management/tests/lab/strategy.py": (7, LAB),
+    "management/deploy/oss-inventory.sh": (3, STOCK),
+    "management/deploy/oss-migrate.sh": (4, STOCK + ", and the name of its backup"),
+    "management/deploy/oss-source.sh": (6, STOCK),
+    "management/tests/migration/clients.sh": (6, "program of the stock clients"),
+    "management/tests/migration/common.sh": (2, "image of the stock server"),
+    "management/tests/migration/run.sh": (1, "name of the backup of a stock server"),
+    "management/tests/recovery/run.sh": (2, "image of the stock server"),
+    "management/tests/standalone/journey.py": (8, LAB),
+    "management/tests/standalone/run.sh": (2, LAB),
     "management/web/app/invite/page.tsx": (1, STOCK),
     "src/common.rs": (2, CREDIT),
 }
-
-# Open: files that other branches change now. They are looked at later, then this group goes away.
-OPEN = [
-    "management/deploy/oss-*.sh",
-    "management/tests/migration/*",
-    "management/tests/recovery/*",
-    "management/tests/standalone/*",
-    ".github/workflows/proteodesk-migration.yml",
-    "management/api/src/import.rs",
-    "management/api/src/lib.rs",
-    "management/api/src/main.rs",
-    "management/api/tests/import.rs",
-    "tests/guards/service.py",
-]
 
 
 def tracked() -> list[str]:
@@ -104,7 +101,7 @@ def main() -> int:
     paths = tracked()
     problems = [f"{path} is in the list, but not in the repository" for path in PLACES if path not in paths]
     for path in paths:
-        if path == SELF or any(fnmatch(path, pattern) for pattern in OPEN):
+        if path == SELF:
             continue
         found = mentions(path)
         expected, _ = PLACES.get(path, (0, ""))

@@ -17,6 +17,7 @@ mod enrollment;
 mod events;
 mod groups;
 mod http;
+pub mod import;
 mod logs;
 mod mail;
 pub mod maintenance;
