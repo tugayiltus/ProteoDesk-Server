@@ -342,12 +342,12 @@ echo "\$(id -u) \$(id -g) \$(id -G) \$(wc -l </proc/net/route) \$(cut -d ' ' -f 
 echo 'hbbs 1.2.3'
 END
 sudo chmod 755 "$area/bin/hbbs"
-user_of_hbbs() { # Without a network the list of routes has only its header. The number of a session from outside is 0.
+user_of_hbbs() { # Without a network the list of routes is empty or only its header. The number of a session from outside is 0.
     sudo install -m 666 /dev/null "$area/users"
     inventory --source "$old" --hbbs-program "$area/bin/hbbs" && says 'version: 1.2.3' || return 1
     local user group groups routes session
     read -r user group groups routes session <"$area/users"
-    [ "$user" -ge 2000000000 ] && [ "$session" -gt 0 ] && is "$group $groups $routes" "$user $user 1"
+    [ "$user" -ge 2000000000 ] && [ "$session" -gt 0 ] && [ "$routes" -le 1 ] && is "$group $groups" "$user $user"
 }
 check 'the old hbbs tells its version without the rights of root, a network and a terminal' user_of_hbbs
 broken 'the old hbbs tells its version without the rights of root' unprotected user_of_hbbs
