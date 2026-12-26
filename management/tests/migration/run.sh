@@ -46,7 +46,8 @@ new_backup() {
 }
 
 old_unchanged() { is "$(fingerprint "$old")" "$old_files"; }
-site_empty() { is "$(sudo find "$data" -mindepth 1)" ''; }
+# The servers write settings of their own into .config, with nothing of the old server.
+site_empty() { is "$(sudo find "$data" -mindepth 1 -path "$data/.config" -prune -o -print)" ''; }
 in_database() { sql 'SELECT rustdesk_id, uuid FROM devices'; }
 all_imported() { is "$(in_database | LC_ALL=C sort)" "$(peers expected "$backup/files" | LC_ALL=C sort)"; }
 none_imported() { is "$(sql 'SELECT count(*) FROM devices')" 0; }
