@@ -13,7 +13,7 @@ audit_events: =id =at =actor_id =actor_name =action =scope =target =changes
 connection_notes: =connection_id =author_id =author_name =text =changed_at
 connection_sessions: =id =connection_id =conn_id =reached_at =authorized_at =ended_at
 connections: =id =decided_at =user_id =username =device_id =rustdesk_id =address =connection_type =transport =allowed =reason =roles =forbidden =attempts
-control_roles: =id =name =forbidden =created_at
+control_roles: =id =name +forbidden =created_at
 device_challenges: +* =challenge_hash =device_id =expires_at
 device_group_access: +device_group_id +user_group_id +control_role_id
 device_groups: =id =name =created_at =strategy_id =update_policy
@@ -33,7 +33,7 @@ one_time_codes: +* =code_hash =user_id =expires_at =used_at =recovery =provider_
 password_receipts: =owner =user_id =received_at
 provider_groups: +provider_id +name +user_group_id
 recovery_codes: +* =user_id =code_hash
-saved_password_settings: =only_row =personal =shared
+saved_password_settings: =only_row +personal +shared
 sealed_secrets: +kind +owner =key_id =sealed +changed_at
 sessions: +* =token_hash =user_id =kind =created_at =expires_at =revoked_at =id =second_factor =authenticated_at
 sign_in_flows: +* =state_hash =provider_id =kind =network =nonce =verifier =expires_at =browser_hash =code_hash =device_id =device_uuid =device_name =device_os =device_address =invite_hash =returned_at =user_id =subject =groups =authenticated_at =confirmed_at
@@ -46,5 +46,5 @@ update_releases: =version =channel =manifest =added_at
 update_results: =device_id =version =failed =reason =at
 update_settings: =only_row =policy =expected_version
 user_group_members: +user_group_id +user_id
-user_groups: =id =name =members_visible =created_at
+user_groups: =id =name +members_visible =created_at
 users: =id =username =display_name +password_hash +is_admin +disabled_at =created_at =strategy_id +totp_since =totp_step +email +provider_id +subject +absent_since

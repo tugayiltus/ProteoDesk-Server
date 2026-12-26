@@ -170,7 +170,8 @@ sql "UPDATE users SET is_admin = true WHERE username = 'demoted';
     INSERT INTO provider_groups (provider_id, name, user_group_id) VALUES ('$(id 8)', 'kept', '$(id 1)'), ('$(id 8)', 'removed', '$(id 1)');
     INSERT INTO sealed_secrets (kind, owner, key_id, sealed) SELECT 'book_entry', owner, key_id, sealed
         FROM (SELECT key_id, sealed FROM sealed_secrets WHERE kind = 'totp') s, unnest(ARRAY['$(id a)', '$(id b)', '$(id c)']::uuid[]) owner;
-    UPDATE saved_password_settings SET shared = true;"
+    UPDATE saved_password_settings SET shared = true;
+    INSERT INTO strategies (id, name, revision) VALUES ('$(id f)', 'Of the backup', 1);"
 server_key=$(sudo cat "$site/data/id_ed25519.pub")
 peers=$(registrations)
 first=$(migration)
@@ -346,7 +347,9 @@ change_after_backup() {
         UPDATE address_books SET owner_id = $(user newpass) WHERE id = '$(id 5)';
         DELETE FROM provider_groups WHERE name = 'removed';
         UPDATE control_roles SET forbidden = '{file}' WHERE id = '$(id 2)';
+        UPDATE user_groups SET members_visible = false;
         UPDATE saved_password_settings SET shared = false;
+        UPDATE strategies SET name = 'Newer' WHERE id = '$(id f)';
         UPDATE identity_providers SET client_id = 'changed' WHERE id = '$(id 8)';
         UPDATE directories SET people = '(memberOf=cn=staff)';
         DELETE FROM identity_providers WHERE id = '$(id e)';"
@@ -384,6 +387,9 @@ access_is_lost() { # check or broken
     "$1" 'only a share that did not change is left' holds "SELECT string_agg(id::text, ' ') FROM address_book_shares" "$(id 6)"
     "$1" 'a shared book has its present owner' holds "SELECT username FROM address_books b JOIN users u ON u.id = b.owner_id WHERE b.id = '$(id 5)'" newpass
     "$1" 'only a group of a provider that stayed is left' holds "SELECT string_agg(name, ' ') FROM provider_groups" kept
+    "$1" 'members do not see each other any more' holds 'SELECT members_visible FROM user_groups' f
+    "$1" 'a control role forbids what either database forbids' holds "SELECT forbidden @> '{audio,file}' FROM control_roles WHERE id = '$(id 2)'" t
+    "$1" 'saved passwords are shared only where both databases allow it' holds 'SELECT shared FROM saved_password_settings' f
     "$1" 'nobody new signs up through a provider that changed' holds "SELECT string_agg(name, ' ') FROM identity_providers WHERE sign_up" Kept
     "$1" 'the numbers of these accounts and devices are printed' numbers_printed
     "$1" 'all sessions, API tokens and codes have ended' access_ended
@@ -418,10 +424,10 @@ check 'the installation has its providers from before' until_is 0 sql "SELECT co
 check 'an installation in use is replaced with --replace' restore --backup "$saved" --sealing-key "$key" --replace --accept-providers
 access_is_lost check
 check 'a device that left its group keeps the group of the backup' holds "SELECT device_group_id FROM devices WHERE rustdesk_id = '100000005'" "$(id 3)"
-settings_of_backup() { holds "SELECT shared, forbidden FROM saved_password_settings, control_roles WHERE id = '$(id 2)'" 't|{audio}'; }
+settings_of_backup() { holds "SELECT name FROM strategies WHERE id = '$(id f)'" 'Of the backup'; }
 check 'settings and policies are those of the backup' settings_of_backup
 check 'the restore tells to check them' says 'An administrator has to check them'
-sql "UPDATE saved_password_settings SET shared = false"
+sql "UPDATE strategies SET name = 'Newer' WHERE id = '$(id f)'"
 broken 'settings and policies are those of the backup' settings_of_backup
 check 'no newer secret came into the restored database' nothing_newer
 sql "UPDATE devices SET public_key = 'newer' WHERE rustdesk_id = '100000004'"

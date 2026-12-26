@@ -60,7 +60,7 @@ SQL
 END
 )
 # With a replaced database: what is blocked, removed or different there does not work in the restored one either.
-# Settings and policies come from the backup as they were.
+# Settings and policies that give nobody a right directly come from the backup as they were.
 # Prints: accounts disabled, devices disabled, accounts reset, administrators who could sign in before and after. Then
 # the names of the sign-in providers that differ, one on each line.
 LOSE_ACCESS=$(cat <<'END'
@@ -82,6 +82,9 @@ only_present() { # table, columns: removes the rows that the replaced database d
     present devices 'r.id, r.disabled_at, r.public_key, r.owner_id, r.device_group_id'
     present address_books 'r.id, r.owner_id'
     present sealed_secrets 'r.kind, r.owner, r.changed_at'
+    present user_groups 'r.id, r.members_visible'
+    present control_roles 'r.id, r.forbidden'
+    present saved_password_settings 'r.only_row, r.personal, r.shared'
     present identity_providers 'r.id, r.issuer, r.client_id, r.sign_up, r.checks_factor'
     present directories 'r.provider_id, r.url, r.search_account, r.base, r.people, r.login_attribute, r.id_attribute'
     only_present user_group_members 'r.user_group_id, r.user_id'
@@ -119,6 +122,11 @@ DELETE FROM sealed_secrets s WHERE kind IN ('book', 'book_entry')
 UPDATE address_books b SET owner_id = p.owner_id FROM present_address_books p
     WHERE p.id = b.id AND p.owner_id <> b.owner_id AND p.owner_id IN (SELECT id FROM users);
 DELETE FROM address_books b USING present_address_books p WHERE p.id = b.id AND p.owner_id <> b.owner_id;
+UPDATE user_groups g SET members_visible = false FROM present_user_groups p WHERE p.id = g.id AND NOT p.members_visible;
+UPDATE control_roles r SET forbidden = ARRAY(SELECT unnest(r.forbidden) UNION SELECT unnest(p.forbidden))
+    FROM present_control_roles p WHERE p.id = r.id;
+UPDATE saved_password_settings s SET personal = s.personal AND p.personal, shared = s.shared AND p.shared
+    FROM present_saved_password_settings p;
 CREATE TEMP TABLE other_providers AS
     SELECT i.id, i.name FROM identity_providers i LEFT JOIN directories d ON d.provider_id = i.id
     LEFT JOIN present_identity_providers p ON p.id = i.id LEFT JOIN present_directories e ON e.provider_id = i.id
