@@ -61,7 +61,10 @@ async fn devices_arrive_without_trust(pool: PgPool) {
     assert_eq!(import::devices(&pool, "Root", &list, false).await.unwrap(), added(2));
 
     let device = lab.device().await;
-    assert_eq!((&device["owner"], &device["enrolled"], &device["verified"]), (&json!("root"), &json!(false), &json!(false)));
+    assert_eq!(
+        (&device["owner"], &device["enrolled"], &device["verified"]),
+        (&json!("root"), &json!(false), &json!(false))
+    );
     let bare: bool = sqlx::query_scalar(
         "SELECT bool_and(public_key IS NULL AND enrolled_at IS NULL AND verified_at IS NULL AND device_group_id IS NULL AND strategy_id IS NULL \
          AND last_seen_at = to_timestamp($1)) AND NOT EXISTS (SELECT FROM device_policies) FROM devices",
@@ -131,7 +134,10 @@ async fn an_id_of_another_machine_stays_with_it(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(import::devices(&pool, "root", &line("waiting-1", b"machine-3"), false).await.unwrap(), taken("waiting-1"));
+    assert_eq!(
+        import::devices(&pool, "root", &line("waiting-1", b"machine-3"), false).await.unwrap(),
+        taken("waiting-1")
+    );
     assert_eq!(count(&pool).await, 1);
 }
 

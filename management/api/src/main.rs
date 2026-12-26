@@ -10,8 +10,8 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use proteodesk_management::vault::{self, KEY_FILE, Keyring};
 use proteodesk_management::{
-    accept_devices, accept_service, accounts, ask_helper, behind_proxy, directory, import, keep_releases, keep_secrets, limit_books, releases, retention, router,
-    trust_mail_server, trust_providers,
+    accept_devices, accept_service, accounts, ask_helper, behind_proxy, directory, import, keep_releases, keep_secrets, limit_books, releases, retention,
+    router, trust_mail_server, trust_providers,
 };
 use sqlx::PgPool;
 use tokio::net::{TcpListener, TcpSocket, lookup_host};

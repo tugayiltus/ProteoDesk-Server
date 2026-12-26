@@ -669,7 +669,7 @@ IMPORT_MUTANTS = {
     "import: no record": ("import.rs", "audit::record_own(&mut transaction, event).await?;", "let _ = event;"),
     "import: rehearsal is real": ("import.rs", "transaction.rollback().await?;", "transaction.commit().await?;"),
     "import: longer lines": ("import.rs", "fields.next().is_none().then_some(line)", "Some(line)"),
-    "import: half a byte": ("import.rs", "pairs.remainder().is_empty().then(", "true.then("),
+    "import: half a byte": ("import.rs", "rest.is_empty().then(", "true.then("),
 }
 MUTANTS |= IMPORT_MUTANTS
 
