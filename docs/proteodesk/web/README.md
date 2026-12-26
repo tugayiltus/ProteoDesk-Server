@@ -312,7 +312,12 @@ The server operator first [copies the release to the server](../server/README.md
 
 **Pause** stops offering a release to all devices. **Resume** offers it again, also to devices where it failed. A device never gets an older version than its own.
 
-**Update results** lists each installation with its reason when it failed. Select **Only failed updates** to see those alone. A version that failed on a device is not offered to that device again until an administrator starts it or resumes the release. In the mode **In stages** too many failures pause the release.
+**Update results** lists each installation with its reason when it failed. Select **Only failed updates** to see those alone. A version that failed on a device is not offered to that device again until an administrator starts it or resumes the release. An update also counts as failed when the device:
+
+- says that it installed the version and still asks with an older one
+- downloads the package more than ten times without an end
+
+A later report of the device does not take a failure back. In the mode **In stages** too many failures pause the release. At least three devices must have failed, so one device alone cannot stop it.
 
 ### Update the server
 
@@ -321,6 +326,8 @@ This needs the [update helper](../server/README.md#update-the-server-with-the-he
 1. Enter the **New version of the server** and select **Check version**.
 2. If the version changes the database for good, read the warning and confirm it.
 3. Select **Update the server to** with the version.
+
+To update only at quiet times, choose **Update the server only in a window** under **Maintenance window**. Enter days, times and a time zone such as `Europe/Berlin`, and select **Save window**. The window follows the changes to summer time and can go over midnight. Outside of it an update needs a **Reason to update outside of the maintenance window**, which the audit log keeps. Going back does not wait for the window.
 
 The console cannot be reached for a moment, and sessions over the relay of this server break. The page then shows the result. **Go back to the version from before** is possible for 24 hours. When the update changed the database, everything stored since then is lost.
 

@@ -285,10 +285,10 @@ OFFER_MUTANTS = {
     "offer: window on another day": ("offers.rs", "let today = days.contains(&now.weekday().number_from_monday());", "let today = true;", "let yesterday = days.contains(&now.weekday().previous().number_from_monday());", "let yesterday = true;"),
     "offer: rollout for everybody": ("offers.rs", "% 100 < $8)", "% 100 < $8 + 100)"),
     "offer: rollout without the pilot group": ("offers.rs", "d.device_group_id IS NOT DISTINCT FROM $7", "$7 IS NULL"),
-    "offer: no pause after failures": ("offers.rs", "pause_after_failures(&mut transaction, &report.version, max_failures).await?;", "let _ = max_failures;"),
+    "offer: no pause after failures": ("offers.rs", "pause_after_failures(&mut transaction, version, max_failures).await?;", "let _ = max_failures;"),
     "offer: pause at the limit": ("offers.rs", "* 100 > count(*) * $2", "* 100 >= count(*) * $2"),
     "offer: failure without a record": ("offers.rs", 'if failed { "update.failed" } else { "update.installed" }', '"update.installed"'),
-    "offer: repeated report recorded": ("offers.rs", " \\\n         WHERE (update_results.failed, update_results.reason) IS DISTINCT FROM ($3, $4)", ""),
+    "offer: repeated report recorded": ("offers.rs", "(update_results.failed, update_results.reason) IS DISTINCT FROM ($3, $4) AND ", ""),
     "offer: control characters in the reason": ("offers.rs", "devices::clean(&report.reason, MAX_REASON)", "report.reason.clone()"),
     "offer: resume keeps the failures": ("offers.rs", "if paused && input.paused == Some(false) {", "if paused && input.paused == Some(false) && version.is_empty() {"),
     "offer: start keeps the failure": ("offers.rs", "DELETE FROM update_results WHERE device_id = $1 AND version = $2 AND failed", "DELETE FROM update_results WHERE device_id = $1 AND version = $2 AND NOT failed"),
@@ -300,10 +300,18 @@ OFFER_MUTANTS = {
     "offer: file without a proof": ("offers.rs", 'request.prove(&pool, "update-file").await?;', 'sqlx::query_scalar::<_, Uuid>("SELECT id FROM devices WHERE rustdesk_id = $1").bind(request.named_id()).fetch_one(&pool).await?;'),
     "offer: file without an offer": ("offers.rs", "WHERE o.device_id = $1 AND r.version = $2", "WHERE $1::uuid IS NOT NULL AND r.version = $2"),
     "offer: file of a paused release": ("offers.rs", "AND r.version = $2 AND r.paused_at IS NULL", "AND r.version = $2"),
-    "offer: file of a withdrawn release": ("offers.rs", "r.paused_at IS NULL AND NOT r.withdrawn)", "r.paused_at IS NULL)"),
+    "offer: file of a withdrawn release": ("offers.rs", "r.paused_at IS NULL AND NOT r.withdrawn \\\n             AND NOT EXISTS", "r.paused_at IS NULL \\\n             AND NOT EXISTS"),
+    "offer: file after a failure": ("offers.rs", "f.version = o.version AND f.failed)", "f.version = o.version AND f.failed AND false)"),
+    "offer: file without a limit": ("offers.rs", "> MAX_DOWNLOADS {", "> i32::MAX - 1 {"),
+    "offer: file after a start": ("offers.rs", "UPDATE update_offers SET downloads = 0 WHERE device_id = $1", "UPDATE update_offers SET downloads = downloads WHERE device_id = $1"),
+    "offer: file after a resume": ("offers.rs", "UPDATE update_offers SET downloads = 0 WHERE version = $1", "UPDATE update_offers SET downloads = downloads WHERE version = $1"),
+    "offer: device clears its failure": ("offers.rs", " AND ($3 OR NOT update_results.failed)", ""),
+    "offer: file with the manifest counted": ("offers.rs", "right($3, length(package->>'file')) = package->>'file'", "$3 <> '' AND package IS NOT NULL"),
     "offer: result without an offer": ("offers.rs", "o.version = r.version AND o.device_id = $2)", "o.version = r.version AND o.device_id = $2 OR true)"),
     "offer: one device stops the rollout": ("offers.rs", "const MIN_FAILURES: i64 = 3;", "const MIN_FAILURES: i64 = 1;"),
     "offer: failures outside the rollout": ("offers.rs", "WHERE version = $1 AND staged)", "WHERE version = $1)"),
+    "offer: wrong success kept": ("offers.rs", "correct(&pool, device, &policy, &machine.version).await?;", ""),
+    "offer: true success taken back": ("offers.rs", "AND NOT failed AND version_key(version) > version_key($2)", "AND NOT failed AND version_key(version) >= version_key($2)"),
     "offer: result without a proof": ("offers.rs", 'request.prove(&pool, "update-result").await?;', 'sqlx::query_scalar("SELECT id FROM devices WHERE rustdesk_id = $1").bind(request.named_id()).fetch_one(&pool).await?;'),
 }
 RELEASE_MUTANTS = {
@@ -622,7 +630,7 @@ HELPER_MUTANTS = {
     "helper service: history for others": ("server_updates.rs", "pub async fn history(_: Admin, ", "pub async fn history("),
     "helper service: check for others": ("server_updates.rs", "pub async fn check(_: Admin, ", "pub async fn check("),
     "helper service: orders without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, event).await?;', 'let _ = event.changes;'),
-    "helper service: refusals without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, refused).await?;', 'let _ = refused;'),
+    "helper service: refusals without a record": ("server_updates.rs", 'audit::record(&mut *pool.acquire().await?, refused).await', '{\n        let _ = (pool, refused);\n        Ok(())\n    }'),
     "helper service: approval by the service": ("server_updates.rs", '"accept_lasting_changes": accepted, "by"', '"accept_lasting_changes": true, "by"'),
     "helper: old backups": ("server_update.rs", "if OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR && !accept_old_backup {", "if false {"),
     "helper: root cannot go back late": ("server_update.rs", "if OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR && !accept_old_backup {", "if OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR {"),
@@ -630,9 +638,27 @@ HELPER_MUTANTS = {
 }
 MUTANTS |= HELPER_MUTANTS
 
+# When an administrator may update the server (ADR-0027).
+WINDOW_MUTANTS = {
+    "window: not asked": ("server_updates.rs", "if let Some(refusal) = maintenance::refusal(&pool).await? {", "if let Some(refusal) = None::<String> {"),
+    "window: no reason needed": ("server_updates.rs", "if reason.trim().is_empty() {", "if false {"),
+    "window: refusal without a record": ("server_updates.rs", "refused(&pool, admin.actor(), &version, &refusal).await?;", ""),
+    "window: reason without a record": ("server_updates.rs", 'changes["outside_window"] = json!(reason);', "let _ = reason;"),
+    "window: always open": ("maintenance.rs", "if is_open(pool, &window, OffsetDateTime::now_utc()).await? {", "if true {"),
+    "window: time zone ignored": ("maintenance.rs", "clock.assume_utc()", "now"),
+    "window: unknown time zone": ("maintenance.rs", "if !exists {", "if false {"),
+    "window: any days and times": ("maintenance.rs", "updates::check_window(days, from, to)?;", ""),
+    "window: change without a record": ("maintenance.rs", "audit::record(&mut transaction, event).await?;", "let _ = event;"),
+    "window: change by others": ("maintenance.rs", "pub async fn set_window(admin: Admin,", "pub async fn set_window(admin: crate::sessions::Staff,"),
+    "window: shown to others": ("maintenance.rs", "pub async fn window(_: Admin, ", "pub async fn window("),
+}
+MUTANTS |= WINDOW_MUTANTS
+
 
 def test_file(name: str) -> str:
     """The test file that must catch a mutant."""
+    if name in WINDOW_MUTANTS:
+        return "server_updates"
     if name in HELPER_MUTANTS:
         return "server_updates" if name.startswith("helper service: ") else "server_update"
     if name in TOKEN_MUTANTS:

@@ -41,10 +41,10 @@ sign_in_settings: =only_row =second_factor
 sign_in_steps: +* =reference_hash =user_id =kind =tries =expires_at =code_hash =address
 strategies: =id =name =revision =created_at
 strategy_revisions: =strategy_id =revision =options =copied_from =created_by =created_at
-update_offers: =device_id =version =staged
+update_offers: =device_id =version =staged =downloads
 update_releases: =version =channel =manifest =added_at =approved_at =paused_at =withdrawn
 update_results: =device_id =version =failed =reason =at
-update_settings: =only_row =policy =expected_version
+update_settings: =only_row =policy =expected_version =server_window
 user_group_members: +user_group_id +user_id
 user_groups: =id =name +members_visible =created_at
 users: =id =username =display_name +password_hash +is_admin +disabled_at =created_at =strategy_id +totp_since =totp_step +email +provider_id +subject +absent_since

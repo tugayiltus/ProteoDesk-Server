@@ -390,6 +390,80 @@ async fn a_proven_device_gets_the_files_of_a_release(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_device_that_never_ends_gets_no_more_packages(pool: PgPool) {
+    const LIMIT: usize = 10;
+    let publisher = Publisher::new().await;
+    let folder = TempDir::new().unwrap();
+    let source = Source::new(std::fs::read(publisher.root(1)).unwrap(), folder.path().to_owned()).unwrap();
+    let mut lab = Lab::enrolled(&pool).await;
+    lab.app = keep_releases(lab.app, source);
+    lab.root.app = lab.app.clone();
+    publisher.publish(folder.path(), Bundle::new(1)).await;
+    assert_eq!(lab.root.post(RELEASES, json!({ "version": VERSION })).await.status, StatusCode::CREATED);
+    let policy = json!({ "policy": { "channel": "stable", "rule": { "mode": "automatic" } } });
+    assert_eq!(lab.root.call(Method::PUT, "/update-policy", policy).await.status, StatusCode::NO_CONTENT);
+    let machine = json!({ "version": "1.5.0", "platform": "windows", "architecture": "x86_64", "kind": "msi" }).to_string();
+    let check = async || lab.send("update-check", &key(1), &machine).await.1["updates"].take();
+    let take = async |name: &str| {
+        let body = json!({ "version": VERSION, "part": "targets", "name": name }).to_string();
+        lab.send("update-file", &key(1), &body).await.0
+    };
+    let manifest = format!("release-{VERSION}.json");
+    let hashed = format!("{}.{PACKAGE}", "a1".repeat(32));
+
+    assert_eq!(check().await, "available");
+    // A device that waits for the end of a session reads only the manifest again. That never ends its turn.
+    for _ in 0..=LIMIT {
+        assert_eq!(take(&manifest).await, StatusCode::OK);
+    }
+    for _ in 0..LIMIT {
+        assert_eq!(check().await, "available");
+        assert_eq!(take(&hashed).await, StatusCode::OK);
+    }
+    assert_eq!(lab.events("update.failed").await, [] as [Value; 0]);
+    assert_eq!(take(&hashed).await, StatusCode::NOT_FOUND);
+    let failure = json!({ "version": VERSION, "reason": "No result after 10 downloads" });
+    assert_eq!(lab.events("update.failed").await, std::slice::from_ref(&failure));
+    // Neither a new question nor the old offer helps.
+    assert_eq!(check().await, "none");
+    for name in [&hashed, &manifest] {
+        assert_eq!(take(name).await, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(lab.events("update.failed").await, [failure]);
+
+    // Its own reports do not help either.
+    let report = async |result: &str, reason: &str| {
+        let body = json!({ "version": VERSION, "result": result, "reason": reason }).to_string();
+        lab.send("update-result", &key(1), &body).await.0
+    };
+    for (result, reason) in [("installed", ""), ("failed", "disk full"), ("installed", "")] {
+        assert_eq!(report(result, reason).await, StatusCode::NO_CONTENT);
+        assert_eq!(check().await, "none");
+        assert_eq!(take(&hashed).await, StatusCode::NOT_FOUND);
+    }
+
+    // Only an administrator gives it another turn, and that has the same limit.
+    let start = format!("/devices/{}/update", lab.device().await["id"].as_str().unwrap());
+    assert_eq!(lab.root.post(&start, json!({ "version": VERSION })).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(check().await, "available");
+    for _ in 0..LIMIT {
+        assert_eq!(take(PACKAGE).await, StatusCode::OK);
+    }
+    // A good report does not start the count again.
+    assert_eq!(report("installed", "").await, StatusCode::NO_CONTENT);
+    assert_eq!(take(PACKAGE).await, StatusCode::NOT_FOUND);
+    assert_eq!(check().await, "none");
+
+    let path = format!("{RELEASES}/{VERSION}");
+    for paused in [true, false] {
+        let answer = lab.root.call(Method::PATCH, &path, json!({ "paused": paused })).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(check().await, "available");
+    assert_eq!(take(PACKAGE).await, StatusCode::OK);
+}
+
+#[sqlx::test]
 async fn a_release_that_is_no_longer_signed_is_withdrawn(pool: PgPool) {
     let desk = Desk::new(&pool).await;
     for version in ["1.5.3", "1.5.4"] {

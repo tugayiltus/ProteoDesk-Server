@@ -26,6 +26,8 @@ const UNKNOWN_RELEASE: ApiError = ApiError::Unknown("This release does not exist
 /// One or two devices alone cannot stop the rollout for all others.
 const MIN_FAILURES: i64 = 3;
 const MAX_REASON: usize = 200;
+/// Enough for a bad connection. A device that takes the package more often without a result never ends.
+const MAX_DOWNLOADS: i32 = 10;
 const MINUTES_PER_HOUR: u16 = 60;
 
 /// What the device says about itself. The proof covers it.
@@ -54,7 +56,7 @@ fn minutes(time: &str) -> Option<u16> {
 }
 
 /// Whether the window is open. The part after midnight belongs to the day on which the window started.
-fn is_open(days: &[u8], from: &str, to: &str, now: OffsetDateTime) -> bool {
+pub fn is_open(days: &[u8], from: &str, to: &str, now: OffsetDateTime) -> bool {
     let (Some(from), Some(to)) = (minutes(from), minutes(to)) else {
         return false;
     };
@@ -135,6 +137,23 @@ async fn find(pool: &PgPool, device: Uuid, policy: &Policy, machine: &Machine) -
     .await
 }
 
+/// Turns a reported installation into a failure when the device still has an older version. Otherwise it would get the
+/// same release again and again.
+async fn correct(pool: &PgPool, device: Uuid, policy: &Policy, version: &str) -> Result<(), ApiError> {
+    let wrong: Vec<String> = sqlx::query_scalar(
+        "SELECT version FROM update_results JOIN update_offers USING (device_id, version) \
+         WHERE device_id = $1 AND NOT failed AND version_key(version) > version_key($2)",
+    )
+    .bind(device)
+    .bind(version)
+    .fetch_all(pool)
+    .await?;
+    for release in wrong {
+        keep(pool, device, policy, &release, true, &format!("The device still has version {version}")).await?;
+    }
+    Ok(())
+}
+
 /// Answers an authorized device from its update policy.
 pub async fn check(State(pool): State<PgPool>, request: DeviceRequest) -> Result<Json<Value>, ApiError> {
     let device = request.prove(&pool, "update-check").await?;
@@ -145,7 +164,10 @@ pub async fn check(State(pool): State<PgPool>, request: DeviceRequest) -> Result
     }
     // Clients before this feature say nothing about themselves.
     let found = match serde_json::from_slice::<Machine>(&request.body) {
-        Ok(machine) => find(&pool, device, &policy, &machine).await?,
+        Ok(machine) => {
+            correct(&pool, device, &policy, &machine.version).await?;
+            find(&pool, device, &policy, &machine).await?
+        }
         Err(_) => None,
     };
     if let Some((version, _)) = &found {
@@ -180,11 +202,12 @@ pub async fn file(folder: Folder, State(pool): State<PgPool>, request: DeviceReq
     let Some(Extension(source)) = folder else {
         return Err(ApiError::NotFound);
     };
-    // Every proven device may read the signed list. A package needs an offer that still counts.
+    // Every proven device may read the signed list. A package needs an offer that still counts and did not fail.
     let allowed = matches!(part, Part::Metadata)
         || sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM update_offers o JOIN update_releases r USING (version) \
-             WHERE o.device_id = $1 AND r.version = $2 AND r.paused_at IS NULL AND NOT r.withdrawn)",
+             WHERE o.device_id = $1 AND r.version = $2 AND r.paused_at IS NULL AND NOT r.withdrawn \
+             AND NOT EXISTS (SELECT FROM update_results f WHERE f.device_id = o.device_id AND f.version = o.version AND f.failed))",
         )
         .bind(device)
         .bind(&version)
@@ -194,7 +217,31 @@ pub async fn file(folder: Folder, State(pool): State<PgPool>, request: DeviceReq
         return Err(ApiError::NotFound);
     }
     let file = source.file(&version, part, &name).await?.ok_or(ApiError::NotFound)?;
+    if matches!(part, Part::Targets) && count_download(&pool, device, &version, &name).await? > MAX_DOWNLOADS {
+        let policy = updates::policy_of(&pool, device).await?;
+        let reason = format!("No result after {MAX_DOWNLOADS} downloads");
+        keep(&pool, device, &policy, &version, true, &reason).await?;
+        return Err(ApiError::NotFound);
+    }
     Ok(([(CONTENT_TYPE, "application/octet-stream")], Body::from_stream(ReaderStream::new(file))).into_response())
+}
+
+/// How often the device took a package of this release since the last decision of an administrator. The manifest is no package, because a
+/// device that waits for the end of a session reads it again and again.
+async fn count_download(pool: &PgPool, device: Uuid, version: &str, name: &str) -> sqlx::Result<i32> {
+    // The name can have the hash and a dot in front.
+    let downloads: Option<i32> = sqlx::query_scalar(
+        "UPDATE update_offers o SET downloads = downloads + 1 FROM update_releases r \
+         WHERE r.version = o.version AND o.device_id = $1 AND o.version = $2 AND EXISTS (\
+             SELECT FROM jsonb_array_elements(r.manifest->'packages') package WHERE right($3, length(package->>'file')) = package->>'file') \
+         RETURNING o.downloads",
+    )
+    .bind(device)
+    .bind(version)
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(downloads.unwrap_or_default())
 }
 
 #[derive(Deserialize)]
@@ -218,15 +265,19 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
     let device = request.prove(&pool, "update-result").await?;
     let report: Report = serde_json::from_slice(&request.body).map_err(|_| INVALID_REQUEST)?;
     let policy = updates::policy_of(&pool, device).await?;
-    let failed = matches!(report.result, Outcome::Failed);
     let reason = devices::clean(&report.reason, MAX_REASON);
+    keep(&pool, device, &policy, &report.version, matches!(report.result, Outcome::Failed), &reason).await
+}
 
+/// Keeps a result that the device reported or that the service saw itself. Both count for a staged rollout. A failure
+/// stays until an administrator decides, or a device could give itself another turn with a new report.
+async fn keep(pool: &PgPool, device: Uuid, policy: &Policy, version: &str, failed: bool, reason: &str) -> Result<StatusCode, ApiError> {
     let mut transaction = pool.begin().await?;
     // The lock lets the reports of a release count one after the other. A device reports only what it was offered.
     sqlx::query(
         "SELECT FROM update_releases r WHERE version = $1 AND EXISTS (SELECT FROM update_offers o WHERE o.version = r.version AND o.device_id = $2) FOR UPDATE",
     )
-    .bind(&report.version)
+    .bind(version)
     .bind(device)
     .fetch_optional(&mut *transaction)
     .await?
@@ -234,12 +285,12 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
     let changed = sqlx::query(
         "INSERT INTO update_results (device_id, version, failed, reason) VALUES ($1, $2, $3, $4) \
          ON CONFLICT (device_id, version) DO UPDATE SET failed = $3, reason = $4, at = now() \
-         WHERE (update_results.failed, update_results.reason) IS DISTINCT FROM ($3, $4)",
+         WHERE (update_results.failed, update_results.reason) IS DISTINCT FROM ($3, $4) AND ($3 OR NOT update_results.failed)",
     )
     .bind(device)
-    .bind(&report.version)
+    .bind(version)
     .bind(failed)
-    .bind(&reason)
+    .bind(reason)
     .execute(&mut *transaction)
     .await?;
     if changed.rows_affected() == 0 {
@@ -247,7 +298,7 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
     }
     let target: String = sqlx::query_scalar("UPDATE devices SET started_update = NULLIF(started_update, $2) WHERE id = $1 RETURNING rustdesk_id")
         .bind(device)
-        .bind(&report.version)
+        .bind(version)
         .fetch_one(&mut *transaction)
         .await?;
     let event = Event {
@@ -255,11 +306,11 @@ pub async fn result(State(pool): State<PgPool>, request: DeviceRequest) -> Resul
         action: if failed { "update.failed" } else { "update.installed" },
         scope: "devices",
         target: &target,
-        changes: json!({ "version": report.version, "reason": reason }),
+        changes: json!({ "version": version, "reason": reason }),
     };
     audit::record(&mut transaction, event).await?;
     if let Rule::Staged { max_failures, .. } = policy.rule {
-        pause_after_failures(&mut transaction, &report.version, max_failures).await?;
+        pause_after_failures(&mut transaction, version, max_failures).await?;
     }
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -332,6 +383,10 @@ pub async fn change(admin: Admin, State(pool): State<PgPool>, Path(version): Pat
             .bind(&version)
             .execute(&mut *transaction)
             .await?;
+        sqlx::query("UPDATE update_offers SET downloads = 0 WHERE version = $1")
+            .bind(&version)
+            .execute(&mut *transaction)
+            .await?;
     }
     let event = Event {
         actor: admin.actor(),
@@ -368,6 +423,11 @@ pub async fn start(admin: Admin, State(pool): State<PgPool>, Path(id): Path<Uuid
         .await?
         .ok_or(ApiError::NotFound)?;
     sqlx::query("DELETE FROM update_results WHERE device_id = $1 AND version = $2 AND failed")
+        .bind(id)
+        .bind(&input.version)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("UPDATE update_offers SET downloads = 0 WHERE device_id = $1 AND version = $2")
         .bind(id)
         .bind(&input.version)
         .execute(&mut *transaction)
