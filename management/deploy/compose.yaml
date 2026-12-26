@@ -1,0 +1,94 @@
+# A ProteoDesk server on one Linux computer. setup.sh copies this file into the folder of the installation and writes
+# .env, images.env, keys and data next to it. See README.md.
+name: proteodesk
+
+x-service: &service
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  database:
+    <<: *service
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: "70:70" # postgres
+    environment:
+      POSTGRES_USER: proteodesk
+      POSTGRES_DB: proteodesk
+      POSTGRES_PASSWORD: ${PROTEODESK_DATABASE_PASSWORD:?}
+    volumes: ["database:/var/lib/postgresql/data"]
+    tmpfs: ["/tmp", "/run/postgresql:uid=70,gid=70,mode=0775"]
+    networks: [database]
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "proteodesk"], interval: 5s, timeout: 5s, retries: 24 }
+
+  management:
+    <<: *service
+    image: ${PROTEODESK_MANAGEMENT_IMAGE:?}
+    environment:
+      DATABASE_URL: postgres://proteodesk:${PROTEODESK_DATABASE_PASSWORD:?}@database/proteodesk
+      PROTEODESK_LISTEN: 0.0.0.0:21114
+      PROTEODESK_PUBLIC_ADDRESS: https://${PROTEODESK_ADDRESS:?}
+      PROTEODESK_SECRETS_KEY_FILE: /run/proteodesk/secrets.key
+      PROTEODESK_SERVICE_SECRET: ${PROTEODESK_SERVICE_SECRET:?}
+      PROTEODESK_TRUSTED_PROXY: ${PROTEODESK_SUBNET:-172.31.253}.2
+    volumes: ["./keys/secrets.key:/run/proteodesk/secrets.key:ro"]
+    networks: [database, server]
+    depends_on: { database: { condition: service_healthy } }
+
+  # The console and the only way to the management service from outside.
+  console:
+    <<: *service
+    image: ${PROTEODESK_CONSOLE_IMAGE:?}
+    environment:
+      PROTEODESK_SITE: https://${PROTEODESK_ADDRESS:?}:8443
+      PROTEODESK_API: management:21114
+    volumes:
+      - ./keys/server.crt:/run/proteodesk/server.crt:ro
+      - ./keys/server.key:/run/proteodesk/server.key:ro
+    tmpfs: ["/tmp"]
+    ports: ["443:8443"]
+    networks: { server: { ipv4_address: "${PROTEODESK_SUBNET:-172.31.253}.2" } }
+    depends_on: { management: { condition: service_healthy } }
+
+  # The ID server. It makes the key pair of the server at the first start.
+  hbbs:
+    <<: *service
+    image: ${PROTEODESK_HBBS_IMAGE:?}
+    command: ["-r", "${PROTEODESK_ADDRESS:?}:21117", "-k", "_"]
+    environment:
+      PROTEODESK_ADMISSION_URL: http://management:21114/internal/v1/admission
+      PROTEODESK_ADMISSION_SECRET: ${PROTEODESK_SERVICE_SECRET:?}
+      ALWAYS_USE_RELAY: ${PROTEODESK_ALWAYS_USE_RELAY:-N}
+    volumes: ["./data:/data"]
+    # hbbs drops a relay whose name has no address when it starts. It only passes the name on, so any address will do, and
+    # the server also starts without DNS.
+    extra_hosts: ["${PROTEODESK_ADDRESS:?}=127.0.0.1"]
+    ports: ["21115:21115", "21116:21116", "21116:21116/udp"]
+    networks: [server]
+    depends_on: { management: { condition: service_healthy } }
+
+  # The relay.
+  hbbr:
+    <<: *service
+    image: ${PROTEODESK_HBBR_IMAGE:?}
+    command: ["-k", "_"]
+    volumes: ["./data:/data:ro"]
+    ports: ["21117:21117"]
+    networks: [server]
+    depends_on: { hbbs: { condition: service_healthy } }
+
+networks:
+  # No way in or out.
+  database:
+    internal: true
+  # The management service trusts the address of the console, so that one is fixed and no other container can get it.
+  server:
+    ipam:
+      config:
+        - subnet: ${PROTEODESK_SUBNET:-172.31.253}.0/24
+          ip_range: ${PROTEODESK_SUBNET:-172.31.253}.128/25
+
+volumes:
+  database:

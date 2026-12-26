@@ -1,10 +1,11 @@
 # shellcheck shell=bash
-# What backup.sh and restore.sh share. Not a program of its own.
+# What setup.sh, preflight.sh, backup.sh and restore.sh share. Not a program of its own.
 # An installation is the folder that the update helper knows: compose.yaml, .env, images.env, keys and data, with the
-# services database, management, hbbs and hbbr. The key that seals secrets is keys/secrets.key.
+# services database, management, hbbs and hbbr. The key that seals secrets is keys/secrets.key. start.yaml is there
+# too when setup.sh made the folder.
 
 FORMAT=1
-PARTS=(compose.yaml .env images.env keys data)
+PARTS=(compose.yaml start.yaml .env images.env keys data)
 SEALING_KEY=keys/secrets.key
 BACKUP_FILES=(database.dump files.tar manifest row-counts)
 SUMS=SHA256SUMS
@@ -13,6 +14,12 @@ SERVER_KEY=id_ed25519
 WRITERS='management|hbbs'
 HEALTHY_WITHIN_SECONDS=300
 DATABASE_WITHIN_SECONDS=120
+# Of compose.yaml and the images: the name of the project and the users of the services.
+PROJECT=proteodesk
+MANAGEMENT_USER=10001
+SERVERS_USER=10002
+CONSOLE_USER=10003
+DEFAULT_INSTALLATION=/srv/proteodesk
 
 fail() {
     echo "error: $*" >&2
@@ -35,6 +42,9 @@ in_database() { # script, arguments...
     shift
     compose exec -T database sh -c "$script" sh "$@"
 }
+
+# One value of an env file.
+setting() { sed -n "s/^$1=//p" "$2"; } # name, file
 
 need_root() {
     [ "$(id -u)" = 0 ] || fail 'run this as root: the files of the server belong to several users'

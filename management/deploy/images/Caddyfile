@@ -1,0 +1,14 @@
+# The proxy of an installation. It uses only the certificate of the operator and never asks an authority for one.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+# Gives the certificate to the site below, and closes the connection of everybody who asks for another name.
+https://:8443 {
+	tls /run/proteodesk/server.crt /run/proteodesk/server.key
+	abort
+}
+
+import console.Caddyfile
