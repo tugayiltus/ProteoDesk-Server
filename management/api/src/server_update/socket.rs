@@ -30,20 +30,21 @@ pub async fn serve<I: Installation>(helper: Arc<Helper<I>>, path: &Path, caller:
     loop {
         let (stream, _) = listener.accept().await.context("the socket is closed")?;
         let user = stream.peer_cred().map(|peer| peer.uid());
-        if !matches!(user, Ok(user) if user == ROOT || user == caller) {
+        let is_root = matches!(user, Ok(ROOT));
+        if !is_root && !matches!(user, Ok(user) if user == caller) {
             tracing::warn!("a request of another user was refused: {user:?}");
             continue;
         }
         let helper = Arc::clone(&helper);
         tokio::spawn(async move {
-            if let Err(error) = answer(&helper, stream).await {
+            if let Err(error) = answer(&helper, stream, is_root).await {
                 tracing::warn!("a request has no answer: {error:#}");
             }
         });
     }
 }
 
-async fn answer<I: Installation>(helper: &Arc<Helper<I>>, mut stream: UnixStream) -> anyhow::Result<()> {
+async fn answer<I: Installation>(helper: &Arc<Helper<I>>, mut stream: UnixStream, is_root: bool) -> anyhow::Result<()> {
     let mut text = Vec::new();
     let mut limited = (&mut stream).take(MAX_REQUEST_BYTES);
     tokio::time::timeout(REQUEST_LIMIT, limited.read_to_end(&mut text))
@@ -51,7 +52,7 @@ async fn answer<I: Installation>(helper: &Arc<Helper<I>>, mut stream: UnixStream
         .context("the request did not end in time")??;
     let answer = match serde_json::from_slice(&text) {
         Err(_) => json!({ "refused": "The request is not valid" }),
-        Ok(request) => match helper.answer(request).await {
+        Ok(request) => match helper.answer(request, is_root).await {
             Ok(answer) => serde_json::to_value(answer)?,
             Err(error) => {
                 tracing::error!("{error:#}");

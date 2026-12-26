@@ -155,8 +155,12 @@ impl Host {
     }
 
     async fn ask(&self, request: Value) -> Value {
-        let answer = self.helper.answer(serde_json::from_value(request).unwrap()).await.unwrap();
-        serde_json::to_value(answer).unwrap()
+        self.ask_as(request, false).await
+    }
+
+    async fn ask_as(&self, request: Value, is_root: bool) -> Value {
+        let request = serde_json::from_value(request).unwrap();
+        serde_json::to_value(self.helper.answer(request, is_root).await.unwrap()).unwrap()
     }
 
     async fn apply(&self, id: Uuid) -> Value {
@@ -356,18 +360,18 @@ async fn an_old_backup_does_not_come_back() {
         std::fs::write(&file, history.to_string()).unwrap();
     };
     let (hour, recover) = (Duration::from_secs(3600), json!({ "request": "recover", "id": id }));
-    let refused = json!({ "refused": "The update is too old to go back from" });
-    // Somebody can have repaired the server after going back failed, so what counts is that it runs.
+    let accepted = json!({ "request": "recover", "id": id, "accept_old_backup": true });
+    let refused = json!({ "refused": "The update is too old. Only root can still go back, with the command on the host" });
+    // Somebody can have repaired the server after going back failed.
     for outcome in ["installed", "not_recovered"] {
         started(25 * hour, outcome);
         assert_eq!(host.ask(recover.clone()).await, refused, "{outcome}");
-        assert_eq!(host.server.calls(), ["check_health"], "{outcome}");
+        assert_eq!(host.ask(accepted.clone()).await, refused, "{outcome}");
+        assert_eq!(host.ask_as(recover.clone(), true).await, refused, "{outcome}");
+        assert_eq!(host.server.calls(), [""; 0], "{outcome}");
     }
-    host.server.breaks(&["check_health"]);
-    let run = host.ask(recover.clone()).await;
-    assert_eq!((&run["run"]["step"], &run["run"]["outcome"]), (&json!("go_back"), &Value::Null));
-    assert_eq!(host.ended().await["outcome"], "not_recovered");
-    host.server.breaks(&[]);
+    host.ask_as(accepted, true).await;
+    assert_eq!(host.ended().await["outcome"], "recovered");
     started(23 * hour, "installed");
     host.ask(recover).await;
     assert_eq!(host.ended().await["outcome"], "recovered");

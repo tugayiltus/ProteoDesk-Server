@@ -83,6 +83,7 @@ CREATE TABLE sessions (name text);
 CREATE TABLE sign_in_steps (name text);
 CREATE TABLE sign_in_flows (name text);
 CREATE TABLE one_time_codes (name text);
+CREATE TABLE recovery_codes (user_id uuid, code_hash bytea);
 CREATE TABLE api_tokens (id uuid PRIMARY KEY, name text, revoked_at timestamptz);
 SQL
 cat >"$folder/images.env" <<SETTINGS
@@ -94,6 +95,7 @@ cp "$folder/images.env" "$work/before.env"
 compose up --detach --wait
 sql "INSERT INTO notes VALUES ('before')"
 for table in sessions sign_in_steps sign_in_flows one_time_codes; do sql "INSERT INTO $table VALUES ('ended later')"; done
+sql "INSERT INTO recovery_codes VALUES (gen_random_uuid(), 'kept'), (gen_random_uuid(), 'also kept'), (gen_random_uuid(), 'used later')"
 sql "INSERT INTO api_tokens VALUES (gen_random_uuid(), 'kept'), (gen_random_uuid(), 'also kept'), (gen_random_uuid(), 'revoked later')"
 hbbs=$(compose ps -q hbbs)
 
@@ -136,8 +138,16 @@ check 'good release: the data is there' is "$(sql 'SELECT content FROM notes')" 
 check 'good release: the other part was not touched' is "$(compose ps -q hbbs)" "$hbbs"
 
 sql "UPDATE api_tokens SET revoked_at = now() WHERE name = 'revoked later'"
+sql "DELETE FROM recovery_codes WHERE code_hash = 'used later'"
 update=$(jq -r .status.run.id "$work/status")
-ask recover "$update" >/dev/null
+history=$work/helper/history.json
+sudo jq '.[-1].started_at = "2026-01-01T00:00:00Z"' "$history" >"$work/history"
+sudo tee "$history" <"$work/history" >/dev/null
+only_root_goes_back_late() {
+    ! ask recover "$update" 2>/dev/null && ! ask recover "$update" --accept-old-backup 2>/dev/null &&
+        sudo env PROTEODESK_HELPER_SOCKET="$socket" "$helper" recover "$update" --accept-old-backup >/dev/null
+}
+check 'going back: after a day only root can' only_root_goes_back_late
 check 'going back: done' is "$(outcome)" recovered
 check 'going back: the old image runs' is "$(running management)" "$image@$old"
 check 'going back: the change of the database is undone' is "$(migration)" 1
@@ -147,6 +157,8 @@ for table in sessions sign_in_steps sign_in_flows one_time_codes; do
 done
 check 'going back: a revoked token stays revoked' is \
     "$(sql "SELECT string_agg(name, ',' ORDER BY name) FROM api_tokens WHERE revoked_at IS NULL")" 'also kept,kept'
+check 'going back: a used recovery code stays used' is \
+    "$(sql "SELECT string_agg(convert_from(code_hash, 'UTF8'), ',' ORDER BY code_hash) FROM recovery_codes")" 'also kept,kept'
 
 ask apply 1.5.5 >/dev/null
 until [ "$(ask status | jq -r .status.run.step)" = replace ]; do sleep 0.1; done

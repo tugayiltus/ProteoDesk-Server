@@ -19,7 +19,7 @@ usage: proteodesk-helper
        proteodesk-helper status | history
        proteodesk-helper check <version>
        proteodesk-helper apply <version> [--accept-lasting-changes]
-       proteodesk-helper recover <update>
+       proteodesk-helper recover <update> [--accept-old-backup]
 
 Without a request it runs as the helper and needs these settings:
   PROTEODESK_INSTALLATION        folder with compose.yaml and images.env
@@ -59,6 +59,7 @@ fn request(arguments: &[&str]) -> Option<Value> {
             json!({ "request": "apply", "id": Uuid::new_v4(), "version": version, "accept_lasting_changes": true })
         }
         ["recover", id] => json!({ "request": "recover", "id": id }),
+        ["recover", id, "--accept-old-backup"] => json!({ "request": "recover", "id": id, "accept_old_backup": true }),
         _ => return None,
     })
 }

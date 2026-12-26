@@ -39,7 +39,7 @@ const STEP_BETWEEN: Problem = Problem::Refused("This version needs another versi
 const NO_IMAGES: Problem = Problem::Refused("The release has no images for this server");
 const NOT_RECOVERABLE: Problem = Problem::Refused("The release changes the database in a way that cannot be undone. This needs its own approval");
 const NO_BACKUP: Problem = Problem::Refused("There is no update to go back from");
-const TOO_OLD: Problem = Problem::Refused("The update is too old to go back from");
+const TOO_OLD: Problem = Problem::Refused("The update is too old. Only root can still go back, with the command on the host");
 const RECOVERABLE_FOR: time::Duration = time::Duration::hours(24);
 const INTERRUPTED: &str = "The update was interrupted";
 
@@ -173,6 +173,9 @@ pub enum Request {
     },
     Recover {
         id: Uuid,
+        /// Only root can accept that everything stored in a longer time is lost.
+        #[serde(default)]
+        accept_old_backup: bool,
         #[serde(default)]
         by: Option<String>,
     },
@@ -233,7 +236,7 @@ impl<I: Installation> Helper<I> {
         self.end(&mut run, INTERRUPTED).await
     }
 
-    pub async fn answer(self: &Arc<Self>, request: Request) -> anyhow::Result<Answer> {
+    pub async fn answer(self: &Arc<Self>, request: Request, is_root: bool) -> anyhow::Result<Answer> {
         let answer = match request {
             Request::Status => self.status().await,
             Request::Check { version } => self.plan(&version).await.map(|plan| Answer::Check {
@@ -246,7 +249,7 @@ impl<I: Installation> Helper<I> {
                 accept_lasting_changes,
                 by,
             } => self.apply(id, version, accept_lasting_changes, by).await.map(Answer::Run),
-            Request::Recover { id, by } => self.recover(id, by).await.map(Answer::Run),
+            Request::Recover { id, accept_old_backup, by } => self.recover(id, accept_old_backup && is_root, by).await.map(Answer::Run),
             Request::History => self.history().await.map(Answer::History).map_err(Problem::from),
         };
         match answer {
@@ -324,7 +327,7 @@ impl<I: Installation> Helper<I> {
     }
 
     /// Goes back to what ran before the last update.
-    async fn recover(self: &Arc<Self>, id: Uuid, by: Option<String>) -> Result<Run, Problem> {
+    async fn recover(self: &Arc<Self>, id: Uuid, accept_old_backup: bool, by: Option<String>) -> Result<Run, Problem> {
         let busy = self.start()?;
         let last = self.history().await?.pop();
         let mut run = last.filter(|run| run.id == id && run.outcome != Some(Outcome::Failed)).ok_or(NO_BACKUP)?;
@@ -332,9 +335,7 @@ impl<I: Installation> Helper<I> {
             return Ok(run);
         }
         // An old backup would bring back accounts and rights that were taken away since then.
-        // A server that does not run has no newer ones.
-        let is_old = OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR;
-        if is_old && self.installation.check_health().await.is_ok() {
+        if OffsetDateTime::now_utc() - run.started_at > RECOVERABLE_FOR && !accept_old_backup {
             return Err(TOO_OLD);
         }
         (run.step, run.outcome, run.ended_at, run.recovered_by) = (Step::GoBack, None, None, by);

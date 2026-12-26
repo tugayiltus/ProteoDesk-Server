@@ -37,16 +37,21 @@ dropdb --if-exists -U "$POSTGRES_USER" proteodesk_restored
 createdb -U "$POSTGRES_USER" --template=template0 proteodesk_restored
 pg_restore --exit-on-error -U "$POSTGRES_USER" -d proteodesk_restored"#;
 /// What was ended or used up after the backup must not come back. When the changed database cannot tell which API
-/// tokens still work, none of them does.
+/// tokens and recovery codes still work, none of them does.
 const END_ACCESS: &str = r#"set -e
-active=$(psql -Atqc 'SELECT id FROM api_tokens WHERE revoked_at IS NULL' -U "$POSTGRES_USER" -d "$POSTGRES_DB" || true)
-psql -Xq -v ON_ERROR_STOP=1 -v active="$active" --single-transaction -U "$POSTGRES_USER" -d proteodesk_restored <<'SQL'
+present() { psql -Atqc "$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB" || true; }
+tokens=$(present 'SELECT id FROM api_tokens WHERE revoked_at IS NULL')
+codes=$(present "SELECT user_id || encode(code_hash, 'hex') FROM recovery_codes")
+psql -Xq -v ON_ERROR_STOP=1 -v tokens="$tokens" -v codes="$codes" --single-transaction \
+    -U "$POSTGRES_USER" -d proteodesk_restored <<'SQL'
 DELETE FROM sessions;
 DELETE FROM sign_in_steps;
 DELETE FROM sign_in_flows;
 DELETE FROM one_time_codes;
+DELETE FROM recovery_codes
+WHERE user_id || encode(code_hash, 'hex') <> ALL (string_to_array(:'codes', E'\n'));
 UPDATE api_tokens SET revoked_at = now()
-WHERE revoked_at IS NULL AND id::text <> ALL (string_to_array(:'active', E'\n'));
+WHERE revoked_at IS NULL AND id::text <> ALL (string_to_array(:'tokens', E'\n'));
 SQL"#;
 const RESTORED: &str = "proteodesk_restored";
 const DROP: &str = r#"dropdb --if-exists -U "$POSTGRES_USER" proteodesk_restored"#;
