@@ -64,13 +64,15 @@ DELETE FROM sessions;
 DELETE FROM sign_in_steps;
 DELETE FROM sign_in_flows;
 DELETE FROM one_time_codes;
+DELETE FROM device_challenges;
 DELETE FROM recovery_codes WHERE (user_id, code_hash) NOT IN (SELECT user_id, code_hash FROM present_codes);
 UPDATE api_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND id NOT IN (SELECT id FROM present_tokens);
 SQL
 } | psql -Xq -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$1" -f -
 END
 )
-# Takes over from the replaced database who and what is disabled, and the newer password and second factor. $2 lists
+# Takes over from the replaced database who and what is disabled, the newer password, second factor and device key,
+# the removed device passwords and the stricter settings. Groups, rights and policies stay as in the backup. $2 lists
 # the IDs of the keys for secrets that the restored server has. A sealed value of another key cannot be taken over, so
 # this account needs a new password, as does one that moved between a password here and a provider.
 # Prints: accounts disabled, devices disabled, accounts with a newer credential, accounts that need a new password,
@@ -83,7 +85,9 @@ present() { psql -Xq -v ON_ERROR_STOP=1 -c "COPY ($1) TO STDOUT" -U "$POSTGRES_U
 CREATE TEMP TABLE present_users (id uuid PRIMARY KEY, disabled_at timestamptz, absent_since timestamptz, password_hash text,
     provider_id uuid, subject text, totp_since timestamptz, totp_step bigint, email text);
 CREATE TEMP TABLE present_factors (owner uuid PRIMARY KEY, key_id text, sealed bytea);
-CREATE TEMP TABLE present_devices (id uuid PRIMARY KEY, disabled_at timestamptz);
+CREATE TEMP TABLE present_devices (id uuid PRIMARY KEY, disabled_at timestamptz, public_key bytea, enrolled_at timestamptz, verified_at timestamptz);
+CREATE TEMP TABLE present_passwords (kind text, owner uuid, key_id text, sealed bytea, changed_at timestamptz, PRIMARY KEY (kind, owner));
+CREATE TEMP TABLE present_settings (second_factor text, personal boolean, shared boolean);
 COPY present_users FROM STDIN;
 SQL
     present 'SELECT id, disabled_at, absent_since, password_hash, provider_id, subject, totp_since, totp_step, email FROM users'
@@ -96,7 +100,17 @@ SQL
 \.
 COPY present_devices FROM STDIN;
 SQL
-    present 'SELECT id, disabled_at FROM devices'
+    present 'SELECT id, disabled_at, public_key, enrolled_at, verified_at FROM devices'
+    cat <<'SQL'
+\.
+COPY present_passwords FROM STDIN;
+SQL
+    present "SELECT kind, owner, key_id, sealed, changed_at FROM sealed_secrets WHERE kind IN ('book', 'book_entry')"
+    cat <<'SQL'
+\.
+COPY present_settings FROM STDIN;
+SQL
+    present 'SELECT second_factor, personal, shared FROM sign_in_settings CROSS JOIN saved_password_settings'
     cat <<'SQL'
 \.
 CREATE TEMP VIEW administrators AS
@@ -109,8 +123,9 @@ CREATE TEMP TABLE gone_users AS
 CREATE TEMP TABLE gone_devices AS
     SELECT d.id FROM devices d LEFT JOIN present_devices p USING (id)
     WHERE d.disabled_at IS NULL AND (p.id IS NULL OR p.disabled_at IS NOT NULL);
-UPDATE users SET disabled_at = now() WHERE id IN (SELECT id FROM gone_users);
 UPDATE devices SET disabled_at = now() WHERE id IN (SELECT id FROM gone_devices);
+UPDATE devices d SET public_key = p.public_key, enrolled_at = p.enrolled_at, verified_at = p.verified_at
+    FROM present_devices p WHERE p.id = d.id AND p.public_key IS DISTINCT FROM d.public_key;
 UPDATE users u SET absent_since = p.absent_since FROM present_users p WHERE p.id = u.id AND u.absent_since IS NULL;
 
 CREATE TEMP TABLE changed AS
@@ -126,13 +141,18 @@ CREATE TEMP TABLE changed AS
         FROM users u JOIN present_users p USING (id) LEFT JOIN present_factors f ON f.owner = u.id
     ) AS compared
     WHERE moved OR password OR app OR email;
+-- The directory suspended these, and a reset account no longer belongs to a directory.
+INSERT INTO gone_users SELECT id FROM changed JOIN present_users p USING (id) JOIN users u USING (id) WHERE reset AND p.absent_since IS NOT NULL AND u.disabled_at IS NULL EXCEPT SELECT id FROM gone_users;
+UPDATE users SET disabled_at = now() WHERE id IN (SELECT id FROM gone_users);
+UPDATE api_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM changed WHERE reset);
 UPDATE users SET password_hash = NULL, provider_id = NULL, subject = NULL, absent_since = NULL
     WHERE id IN (SELECT id FROM changed WHERE reset);
 UPDATE users u SET password_hash = p.password_hash
     FROM present_users p JOIN changed c USING (id) WHERE u.id = p.id AND c.password AND NOT c.reset;
 UPDATE users u SET totp_since = p.totp_since, totp_step = p.totp_step
     FROM present_users p JOIN changed c USING (id) WHERE u.id = p.id AND c.app AND NOT c.reset;
-DELETE FROM sealed_secrets WHERE kind IN ('totp', 'totp-new') AND owner IN (SELECT id FROM changed WHERE app AND NOT reset);
+UPDATE users SET totp_since = NULL WHERE id IN (SELECT id FROM changed WHERE app AND reset);
+DELETE FROM sealed_secrets WHERE kind IN ('totp', 'totp-new') AND owner IN (SELECT id FROM changed WHERE app);
 INSERT INTO sealed_secrets (kind, owner, key_id, sealed)
     SELECT 'totp', f.owner, f.key_id, f.sealed FROM present_factors f
     JOIN changed c ON c.id = f.owner JOIN present_users p ON p.id = f.owner
@@ -140,6 +160,17 @@ INSERT INTO sealed_secrets (kind, owner, key_id, sealed)
 -- First none, because two accounts can have changed places.
 UPDATE users SET email = NULL WHERE id IN (SELECT id FROM changed WHERE email);
 UPDATE users u SET email = p.email FROM present_users p JOIN changed c USING (id) WHERE u.id = p.id AND c.email;
+
+-- Device passwords in address books: one that was removed stays removed, and a newer one stays when it can be read.
+DELETE FROM sealed_secrets s WHERE kind IN ('book', 'book_entry') AND NOT EXISTS (
+    SELECT FROM present_passwords p WHERE p.kind = s.kind AND p.owner = s.owner
+        AND (p.changed_at = s.changed_at OR p.key_id = ANY (string_to_array(:'keys', ' '))));
+UPDATE sealed_secrets s SET key_id = p.key_id, sealed = p.sealed, changed_at = p.changed_at
+    FROM present_passwords p WHERE p.kind = s.kind AND p.owner = s.owner AND p.changed_at <> s.changed_at;
+-- Of these settings the stricter one stays.
+UPDATE sign_in_settings s SET second_factor = p.second_factor FROM present_settings p
+    WHERE array_position(ARRAY['nobody', 'administrators', 'everyone'], p.second_factor) > array_position(ARRAY['nobody', 'administrators', 'everyone'], s.second_factor);
+UPDATE saved_password_settings s SET personal = s.personal AND p.personal, shared = s.shared AND p.shared FROM present_settings p;
 
 CREATE TEMP TABLE concerned AS SELECT id FROM changed UNION SELECT id FROM gone_users;
 DELETE FROM sessions WHERE user_id IN (SELECT id FROM concerned);
