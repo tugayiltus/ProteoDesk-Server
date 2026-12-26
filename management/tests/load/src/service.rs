@@ -331,7 +331,11 @@ async fn steady(lab: &Arc<Lab>, console: &Console, database: &Database, seconds:
     if let Some(fault) = fault {
         sleep_until(begin + INTERVAL.mul_f64(1.5)).await;
         match fault {
-            Fault::Error => docker(&["restart", SERVICE]).await?,
+            Fault::Error => {
+                docker(&["stop", SERVICE]).await?;
+                sleep(Duration::from_secs(1)).await;
+                docker(&["start", SERVICE]).await?
+            }
             Fault::Device => sql("UPDATE devices SET rustdesk_id = 'gone' WHERE rustdesk_id = '700000123'").await?,
             Fault::Decision => bail!("this fault belongs to the decisions"),
         };

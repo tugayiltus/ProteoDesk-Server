@@ -57,7 +57,7 @@ fn draw(title: &str, table: &Table) -> String {
 
 fn errors(row: &Value) -> f64 {
     let counts = row["errors"].as_object().into_iter().flat_map(|errors| errors.values());
-    counts.filter_map(Value::as_f64).sum()
+    counts.filter_map(Value::as_u64).sum::<u64>() as f64
 }
 
 pub fn markdown(files: &[&str]) -> anyhow::Result<String> {
