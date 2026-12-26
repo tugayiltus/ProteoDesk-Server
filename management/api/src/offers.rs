@@ -3,6 +3,7 @@
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
@@ -175,7 +176,7 @@ pub async fn file(folder: Folder, State(pool): State<PgPool>, request: DeviceReq
     .fetch_optional(&pool)
     .await?;
     let file = source.file(&kept.ok_or(ApiError::NotFound)?, part, &name).await?.ok_or(ApiError::NotFound)?;
-    Ok(Body::from_stream(ReaderStream::new(file)).into_response())
+    Ok(([(CONTENT_TYPE, "application/octet-stream")], Body::from_stream(ReaderStream::new(file))).into_response())
 }
 
 #[derive(Deserialize)]
