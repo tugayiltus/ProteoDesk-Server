@@ -1,6 +1,7 @@
 name: proteodesk-standalone
 
-# The whole installation without internet: set up, upgrade, restart. Slow, so it runs at night and by hand.
+# The whole installation without internet: set up, upgrade, restart. Once with stock clients and once with the client built
+# from source on the target. Slow, so it runs at night and by hand.
 on:
   schedule:
     - cron: "0 4 * * *"
@@ -23,9 +24,46 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: never
   RUSTUP_TOOLCHAIN: 1.100.0
+  CLIENT_COMMIT: bf8dc8d53b9237ec4bfa9078f834af89bfdda1f4 # Of proteodesk/develop in tugayiltus/ProteoDesk.
 
 jobs:
+  client:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/client
+          key: standalone-client-${{ env.CLIENT_COMMIT }}-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tugayiltus/ProteoDesk
+          ref: ${{ env.CLIENT_COMMIT }}
+          path: client-source
+          persist-credentials: false
+          submodules: recursive
+      - if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          CLIENT_SOURCE: ${{ github.workspace }}/client-source
+        run: management/tests/lab/build-client.sh
+
   journey:
+    needs: client
+    if: ${{ !cancelled() }} # Without the built client, the journey with stock clients still runs.
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: journey
+            client: stock
+          - name: journey-built-client
+            client: built
     runs-on: ubuntu-24.04-arm # The pinned client package and images are arm64.
     timeout-minutes: 90
     defaults:
@@ -37,6 +75,12 @@ jobs:
           fetch-depth: 0 # The journey starts with an older version.
           persist-credentials: false
           submodules: recursive
+      - if: matrix.client == 'built'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: management/tests/lab/target/client
+          key: standalone-client-${{ env.CLIENT_COMMIT }}-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
+          fail-on-cache-miss: true
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -53,13 +97,15 @@ jobs:
         with:
           path: management/tests/lab/target/hbbs
           key: laboratory-hbbs-${{ hashFiles('Cargo.*', 'build.rs', 'src/**', 'libs/**', 'management/tests/lab/build-hbbs.sh') }} # As in proteodesk-laboratory.yml.
-      - run: |
+      - env:
+          STANDALONE_CLIENT: ${{ matrix.client }}
+        run: |
           mkdir -p management/tests/standalone/target
           management/tests/standalone/run.sh 2>&1 | tee management/tests/standalone/target/output.log
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: standalone
+          name: ${{ matrix.client == 'stock' && 'standalone' || 'standalone-built' }}
           path: |
             management/tests/standalone/target/*.log
             management/tests/standalone/target/target
