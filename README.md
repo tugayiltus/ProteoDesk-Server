@@ -39,3 +39,5 @@ Found a security problem? Report it in private, see [the security policy](SECURI
 ## License
 
 AGPL-3.0, see [LICENSE](LICENSE). ProteoDesk Server contains a changed version of the [RustDesk server](https://github.com/rustdesk/rustdesk-server) and works with RustDesk clients too. It is an independent project, not made or supported by RustDesk.
+
+This line of RustDesk shows once that the check fails.
