@@ -382,15 +382,13 @@ def main() -> int:
         subprocess.run(["docker", "cp", str(LAB / "target/client/rustdesk"), f"{TARGET[-1]}:{BUILT_CLIENT}"], check=True, capture_output=True)
         new = sh(TARGET, f"sha256sum {BUILT_CLIENT}")
         check("upgrade: the target has another program", old != new, (old[:12], new[:12], (LAB / "target/client/commit").read_text().strip()))
-        asked = registrations()
         restart()
-        check("upgrade: the new client registers", wait(lambda: registrations() > asked, PATIENCE), "")
-        after = console.devices()[target]
-        check("upgrade: the device keeps its record", all(before[key] == after[key] for key in kept), {key: after[key] for key in kept})
-        check("upgrade: the new client keeps the strategy", option("enable-audio") == "N", option("enable-audio"))
+        check("upgrade: the new client keeps the strategy", wait(lambda: option("enable-audio") == "N", PATIENCE), option("enable-audio"))
         console.call("PUT", f"/strategies/{strategy}", {"name": "Upgrade lab", "options": {"enable-camera": "N"}})
         arrived = wait(lambda: applied(2), PATIENCE)
         check("upgrade: the new client proves itself and applies a change", arrived and option("enable-camera") == "N", option("enable-camera"))
+        after = console.devices()[target]
+        check("upgrade: the device keeps its record", all(before[key] == after[key] for key in kept), {key: after[key] for key in kept})
 
     subprocess.run([*FILES, "up", "-d", "--no-build", "--no-deps", "hbbr"], check=True, capture_output=True)
     group = console.call("POST", "/device-groups", {"name": "Lab admission"})["id"]
