@@ -8,7 +8,7 @@
 | Not tested | Firefox, Microsoft Edge, mobile browsers |
 | Last verified | 2026-12-26 |
 
-The console is for administration only. Remote sessions stay in the native clients.
+The console is for administration only. Remote sessions stay in the native clients. "The client" means the ProteoDesk client or a stock RustDesk client.
 
 You need the console address and, the first time, a setup code from the server operator.
 
@@ -36,7 +36,7 @@ You need an authenticator app that supports time-based codes (TOTP) with six dig
 4. Enter the **Code** that the app shows and select **Turn on**.
 5. Keep the ten recovery codes in a safe place. They are not shown again.
 
-Expected result: **The second factor is on**. Your other sessions have ended. From now on the console and the RustDesk client ask for a code after the password. Each code works once.
+Expected result: **The second factor is on**. Your other sessions have ended. From now on the console and the client ask for a code after the password. Each code works once.
 
 Without the app, enter a recovery code in the console. Recovery codes do not work in the client. **New recovery codes** replaces all old ones, and **Remove** turns the second factor off. Both need your password.
 
@@ -48,7 +48,7 @@ An authenticator app is safer. This way needs [email to be set up](#set-up-email
 2. Enter your email address and your password and select **Send code**.
 3. Enter the **Code** from the message within 5 minutes and select **Confirm**.
 
-Expected result: **The second factor is on** with your address. Your other sessions have ended. From now on every sign-in in the console and in the RustDesk client sends a new code to this address. A code works once, for 5 minutes, and takes five tries. There are at most 10 messages in 15 minutes.
+Expected result: **The second factor is on** with your address. Your other sessions have ended. From now on every sign-in in the console and in the client sends a new code to this address. A code works once, for 5 minutes, and takes five tries. There are at most 10 messages in 15 minutes.
 
 If you set up an app later, only the app counts. **Remove address** turns the code by email off.
 
@@ -103,7 +103,7 @@ The server operator must first have set the [public address](../server/README.md
 6. If you want, connect **Groups** of the provider to user groups. At each sign-in the membership in these user groups follows the provider. The provider must send the names in the claim `groups`. A group never makes someone an administrator.
 7. Select **Save**.
 
-Expected result: the sign-in page shows a button for the provider, and the RustDesk client shows **Continue with** and its name.
+Expected result: the sign-in page shows a button for the provider, and the client shows **Continue with** and its name.
 
 For Entra ID, let the application send only the groups that are assigned to it. Entra ID sends the object ID of a group in place of its name, and leaves out the list when a person is in too many groups. Without the list, the person loses the connected user groups at the next sign-in.
 
@@ -117,7 +117,7 @@ For Entra ID, let the application send only the groups that are assigned to it. 
 
 ### Sign in on a device with the provider
 
-1. In the RustDesk client open the sign-in window and select **Continue with** and the name of the provider. The browser opens.
+1. In the client open the sign-in window and select **Continue with** and the name of the provider. The browser opens.
 2. Sign in at the provider. The page **Confirm your sign-in** then shows the name, the ID and the network address of the device.
 3. Compare the ID with the one in the client. Select **Sign in this device** only if you started this yourself. If someone sent you the address, select **Cancel**.
 
@@ -125,7 +125,7 @@ Expected result: **You are signed in**, and the client shows your address book. 
 
 ## Let people sign in with their password of an LDAP directory
 
-Global administrators only. People sign in with the same user name and password as at your LDAP directory, on the console and in the RustDesk client. This was tested with OpenLDAP 2.4. The settings for Active Directory were only tested with a substitute that has the same attributes, not with a real domain.
+Global administrators only. People sign in with the same user name and password as at your LDAP directory, on the console and in the client. This was tested with OpenLDAP 2.4. The settings for Active Directory were only tested with a substitute that has the same attributes, not with a real domain.
 
 The server operator must first have [created the key for secrets](../server/README.md#create-and-change-the-key-for-secrets). If your directory has a certificate of your own authority, they must also set [`PROTEODESK_PROVIDER_CA_FILE`](../server/README.md#run-the-management-api-for-a-test).
 
@@ -350,7 +350,7 @@ A group administrator sees only the pages and entries for these rights. Clear al
 
 ## Share an address book
 
-A shared address book gives several people the same list of computers in the RustDesk client. The entries and tags are changed in the client, not in the console. Personal address books are never shown here.
+A shared address book gives several people the same list of computers in the client. The entries and tags are changed in the client, not in the console. Personal address books are never shown here.
 
 1. Open **Address books**, enter a **New address book name** and select **Add address book**. You become its owner.
 2. Select **Open** for it.
@@ -377,7 +377,7 @@ The server operator must first have [created the key for secrets](../server/READ
 
 1. Open **Address books** and find **Saved passwords** below the list.
 2. Select **Save passwords in shared address books**, **Save passwords in personal address books** or both.
-3. In the RustDesk client, set the password of a device in the address book. A client that is already open may have to refresh the address book first.
+3. In the client, set the password of a device in the address book. A client that is already open may have to refresh the address book first.
 4. To use one password for a whole shared address book, select **Open** for it, enter the **Password for the whole address book** and select **Save password**. A password of a single device comes first.
 
 Expected result: the client connects to the device without asking for the password. **Open** lists the devices with a saved password and the time of the last change, but never the password itself.
