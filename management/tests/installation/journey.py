@@ -3,6 +3,7 @@
 Usage: sudo python3 journey.py   Run after the steps of management/deploy/README.md on the same computer.
 API_URL is the address of the server, INSTALLATION its folder, AUTHORITY the certificate of the authority that signed for
 it. SSL_CERT_FILE has to name the same certificate, so that this program trusts only that one.
+VARIANT is "lan" for a server in the LAN of lan.sh, "proxy" for one there behind a proxy, and not set for any other.
 """
 
 import hashlib
@@ -11,9 +12,12 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -34,6 +38,16 @@ HEARTBEAT = 16
 NETWORK = "proteodesk-lab_lab"
 # The network that Docker always has. It cannot reach the network of the clients.
 OTHER_NETWORK = "bridge"
+VARIANT = os.environ.get("VARIANT", "")
+SETUP = {"": "Prepare the server", "lan": "Prepare the server in a private LAN", "proxy": "Prepare the server behind a proxy"}[VARIANT]
+if VARIANT:
+    CLIENTS += ["-f", str(HERE / "lan.yaml")]
+    os.environ["SERVER_ADDRESS"] = "192.168.77.10"
+SERVER_NETWORK, CONSOLE_ADDRESS, GATEWAY = "proteodesk_server", "172.31.253.2", "172.31.253.1"
+CONSOLE_PORT = "127.0.0.1:8443:8443" if VARIANT == "proxy" else "443:8443"
+CONSOLE_SETTINGS = HERE.parents[1] / "deploy/images/Caddyfile"
+# Nobody has this address. A client writes it into its request.
+FORGED = "203.0.113.66"
 
 
 def compose(*arguments: str, passed: bool = True) -> subprocess.CompletedProcess[str]:
@@ -73,6 +87,87 @@ def move(source: str, destination: str) -> None:
     subprocess.run(["docker", "network", "disconnect", source, CONTROLLER[2]], check=True)
     subprocess.run(["docker", "network", "connect", destination, CONTROLLER[2]], check=True)
     time.sleep(HEARTBEAT)
+
+
+def inspect(name: str, wanted: str) -> str:
+    return subprocess.run(["docker", "inspect", "--format", wanted, name], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def address(machine: list[str], network: str = NETWORK) -> str:
+    return inspect(machine[2], f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}')
+
+
+def wrong_sign_in(machine: list[str], *options: str) -> int:
+    """From the network of the machine, with headers that claim another address. Returns the exit code of curl."""
+    network = f"--net=/proc/{inspect(machine[2], '{{.State.Pid}}')}/ns/net"
+    # The last entry is the proxy that the console trusts, as if that had passed the request on.
+    claims = (f"X-Forwarded-For: {FORGED}, {GATEWAY}", f"Forwarded: for={FORGED}", f"X-Real-IP: {FORGED}", "Content-Type: application/json")
+    headers = [part for claim in claims for part in ("--header", claim)]
+    body = json.dumps({"username": "bob", "password": "synthetic wrong one"})
+    command = ["nsenter", network, "curl", "--silent", "--show-error", "--max-time", "10", "--cacert", os.environ["AUTHORITY"], *headers, "--data", body]
+    return subprocess.run([*command, *options, f"{URL}/admin/v1/session"], check=False, stdout=subprocess.DEVNULL).returncode
+
+
+def recorded(console: Console, machine: list[str], *options: str) -> str:
+    """The address in the audit log after such a sign-in."""
+    def newest() -> dict:
+        return console.call("GET", "/audit?page_size=1")["items"][0]
+
+    before, code, event = newest()["id"], wrong_sign_in(machine, *options), newest()
+    if code != 0 or event["id"] == before or (event["action"], event["target"]) != ("session.refused", "bob"):
+        return f"no record, curl ended with {code}"
+    return event["changes"].get("address", "no address")
+
+
+@contextmanager
+def unprotected() -> Iterator[None]:
+    """Runs the console in its place with settings that believe what a client says about its address."""
+    strict, trusted = "\t\ttrusted_proxies_strict\n", "{$PROTEODESK_PROXY}"
+    settings = CONSOLE_SETTINGS.read_text()
+    if strict not in settings or trusted not in settings:
+        raise SystemExit("the settings of the console have changed, so this check has to change too")
+    settings = settings.replace(strict, "")
+    if VARIANT == "lan":
+        settings = settings.replace(trusted, "0.0.0.0/0")
+    name = compose("ps", "--quiet", "console").stdout.strip()
+    environment = [part for line in json.loads(inspect(name, "{{json .Config.Env}}")) for part in ("--env", line)]
+    image = inspect(name, "{{.Config.Image}}")
+    with tempfile.NamedTemporaryFile("w") as file:
+        file.write(settings)
+        file.flush()
+        os.chmod(file.name, 0o644)
+        mounts = [f"{file.name}:/etc/caddy/Caddyfile:ro"] + [f"{INSTALLATION}/keys/server.{kind}:/run/proteodesk/server.{kind}:ro" for kind in ("crt", "key")]
+        volumes = [part for mount in mounts for part in ("--volume", mount)]
+        place = ["--network", SERVER_NETWORK, "--ip", CONSOLE_ADDRESS, "--publish", CONSOLE_PORT]
+        compose("stop", "console")
+        try:
+            subprocess.run(["docker", "run", "--detach", "--name", "unprotected-console", *place, *environment, *volumes, image], check=True, stdout=subprocess.DEVNULL)
+            if not wait(healthy, 60):
+                raise SystemExit("the console without protection does not answer")
+            yield
+        finally:
+            subprocess.run(["docker", "rm", "--force", "unprotected-console"], check=True, stdout=subprocess.DEVNULL)
+            compose("start", "console")
+            wait(healthy, 60)
+
+
+def client_addresses(console: Console) -> None:
+    for name, machine in (("target", TARGET), ("controller", CONTROLLER)):
+        found = recorded(console, machine)
+        check(f"the audit log has the address of the {name}, not the one it claims", found == address(machine), found)
+    if VARIANT == "proxy":
+        # curl ends with 7 when nobody accepts the connection.
+        refused = wrong_sign_in(CONTROLLER, "--connect-to", "::192.168.77.10:8443")
+        check("no computer of the LAN reaches the console without the proxy", refused == 7, refused)
+    subprocess.run(["docker", "network", "connect", SERVER_NETWORK, CONTROLLER[2]], check=True)
+    found, own = recorded(console, CONTROLLER, "--connect-to", f"::{CONSOLE_ADDRESS}:8443"), address(CONTROLLER, SERVER_NETWORK)
+    subprocess.run(["docker", "network", "disconnect", SERVER_NETWORK, CONTROLLER[2]], check=True)
+    check("a client directly at the port of the console cannot forge it either", found == own != "", found)
+    with unprotected():
+        found = recorded(console, CONTROLLER)
+        check("without the protection the same request is recorded with the forged address", found == FORGED, found)
+    found = recorded(console, CONTROLLER)
+    check("with the protection back it is the real one again", found == address(CONTROLLER), found)
 
 
 def files() -> dict[str, tuple]:
@@ -181,6 +276,9 @@ def main() -> int:
     check("the console shows the device", row.get("enrolled") is True and row.get("owner") == "bob", row.get("owner"))
     refused_without_sign_in(target)
     session("new", console, target, relay=False)
+    if VARIANT:
+        found = console.call("GET", "/connections?page_size=1")["items"][0]["address"]
+        check("the record of the session has the address of the controller", found == address(CONTROLLER), found)
 
     kept = SETTINGS.read_bytes()
     SETTINGS.write_bytes(kept + b"PROTEODESK_ALWAYS_USE_RELAY=Y\n")
@@ -204,8 +302,11 @@ def main() -> int:
         closed_setup(step, code)
     session("after the restarts", console, target, relay=False)
 
+    if VARIANT:
+        client_addresses(console)
+
     known, running = state(console), containers()
-    again = subprocess.run([HERE / "documented.sh", "Prepare the server"], cwd=HERE.parents[2], capture_output=True, text=True)
+    again = subprocess.run([HERE / "documented.sh", SETUP], cwd=HERE.parents[2], capture_output=True, text=True)
     check("a second setup succeeds and says so", again.returncode == 0 and "Nothing was changed" in again.stdout, again.stdout.splitlines()[-1:])
     check("a second setup changes no file", files() == before, len(before))
     compose("up", "-d")

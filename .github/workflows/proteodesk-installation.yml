@@ -79,3 +79,72 @@ jobs:
         with:
           name: installation-${{ matrix.runner }}
           path: management/tests/installation/target
+
+  # The same journey in a LAN, by the address of the server and with an own authority, and behind a proxy there.
+  variant:
+    name: installation (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: lan
+            certificate: Get a certificate for a private LAN
+            prepare: Prepare the server in a private LAN
+            url: https://192.168.77.10
+          - variant: proxy
+            certificate: Get a certificate
+            prepare: Prepare the server behind a proxy
+            url: https://desk.example.com
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      LOGS: ${{ github.workspace }}/management/tests/installation/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Put this computer into a LAN
+        run: |
+          mkdir -p "$LOGS"
+          sudo management/tests/installation/lan.sh
+      - name: Give the name of the README to this computer and the ports 80 and 443 to a proxy
+        if: matrix.variant == 'proxy'
+        run: |
+          echo '192.168.77.10 desk.example.com' | sudo tee -a /etc/hosts
+          command -v nginx || { sudo apt-get update && sudo apt-get install -y nginx; }
+          sudo systemctl start nginx
+      - run: management/tests/installation/documented.sh "Build the images" 2>&1 | tee "$LOGS/build.log"
+      - run: management/tests/installation/documented.sh "${{ matrix.certificate }}"
+      - run: management/tests/installation/documented.sh "${{ matrix.prepare }}"
+      - if: matrix.variant == 'proxy'
+        run: |
+          management/tests/installation/documented.sh "Connect the proxy"
+          for port in 80 443; do
+            sudo ss --no-header --listening --numeric --processes --tcp "sport = :$port" | grep nginx
+          done
+      - run: management/tests/installation/documented.sh "Check the computer"
+      - run: management/tests/installation/documented.sh "Start the server"
+      - name: Build the image of the stock clients
+        run: management/tests/lab/lab.sh client
+      - name: Work with the server
+        env:
+          VARIANT: ${{ matrix.variant }}
+          URL: ${{ matrix.url }}
+        run: |
+          sudo env "VARIANT=$VARIANT" "API_URL=$URL" INSTALLATION=/srv/proteodesk \
+            "AUTHORITY=$PWD/../certificate/authority.crt" "SSL_CERT_FILE=$PWD/../certificate/authority.crt" PYTHONDONTWRITEBYTECODE=1 \
+            python3 management/tests/installation/journey.py 2>&1 | tee "$LOGS/journey.log"
+      - name: Check the running server again
+        run: management/tests/installation/documented.sh "Check the computer"
+      - name: Save the logs
+        if: failure()
+        run: |
+          management/tests/lab/lab.sh logs "$LOGS/clients" || echo 'the clients did not run'
+          cd /srv/proteodesk || exit 0 # The run failed before the setup.
+          sudo docker compose logs --no-color --timestamps 2>&1 | tee "$LOGS/server.log" | tail -n 60
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installation-${{ matrix.variant }}
+          path: management/tests/installation/target
