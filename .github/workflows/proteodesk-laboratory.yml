@@ -31,46 +31,47 @@ jobs:
   hbbs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
-    outputs:
-      key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: recursive
-      - id: key
-        env:
-          KEY: laboratory-hbbs-${{ hashFiles('Cargo.*', 'build.rs', 'src/**', 'libs/**', 'management/tests/lab/build-hbbs.sh') }}
-        run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: management/tests/lab/target/hbbs
-          key: ${{ steps.key.outputs.key }}
+          key: laboratory-hbbs-${{ hashFiles('Cargo.*', 'build.rs', 'src/**', 'libs/**', 'management/tests/lab/build-hbbs.sh') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: management/tests/lab/build-hbbs.sh
+      # The cache only saves the build in later runs. It can lose an entry within minutes when the repository is over its limit.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-hbbs
+          path: management/tests/lab/target/hbbs
+          if-no-files-found: error
+          retention-days: 1
 
   client:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
-    outputs:
-      key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: key
-        env:
-          # The script names the commit of the client, and the commit fixes its lockfile.
-          KEY: laboratory-client-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
-        run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: management/tests/lab/target/client
-          key: ${{ steps.key.outputs.key }}
+          # The script names the commit of the client, and the commit fixes its lockfile.
+          key: laboratory-client-${{ hashFiles('management/tests/lab/build-client.sh', 'management/tests/lab/client-build.Dockerfile') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: management/tests/lab/build-client.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-client
+          path: management/tests/lab/target/client
+          if-no-files-found: error
+          retention-days: 1
 
   laboratory:
     needs: [hbbs, client]
@@ -129,17 +130,16 @@ jobs:
             ~/.cargo/registry
             management/api/target
           key: laboratory-service-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('management/api/Cargo.lock') }}
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: built-hbbs
           path: management/tests/lab/target/hbbs
-          key: ${{ needs.hbbs.outputs.key }}
-          fail-on-cache-miss: true
+      - run: chmod +x target/hbbs/* # An artifact does not keep the file modes.
       - if: matrix.built
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: built-client
           path: management/tests/lab/target/client
-          key: ${{ needs.client.outputs.key }}
-          fail-on-cache-miss: true
       - run: mkdir -p "$LAB_OUT"
       - run: ./lab.sh up
       - if: matrix.built
