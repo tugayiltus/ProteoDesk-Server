@@ -1,0 +1,81 @@
+# Installs a server on an empty computer with the commands of management/deploy/README.md and works with it.
+name: proteodesk-installation
+
+on:
+  pull_request:
+    branches: [proteodesk/develop]
+    paths:
+      - .github/workflows/proteodesk-installation.yml
+      - management/deploy/**
+      - management/tests/installation/**
+      - management/tests/lab/lab.sh
+      - management/tests/lab/client.Dockerfile
+      - management/web/Caddyfile
+      - management/web/package-lock.json
+      - management/api/Cargo.lock
+      - Cargo.lock
+  schedule:
+    - cron: "11 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+jobs:
+  installation:
+    name: installation (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      LOGS: ${{ github.workspace }}/management/tests/installation/target
+    steps:
+      # Instead of "Get the source".
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Give the name of the README to this computer
+        run: |
+          mkdir -p "$LOGS"
+          uname -m
+          docker version --format '{{.Server.Version}}' && docker compose version
+          echo '127.0.0.1 desk.example.com' | sudo tee -a /etc/hosts
+      - run: management/tests/installation/documented.sh "Build the images" 2>&1 | tee "$LOGS/build.log"
+      - run: management/tests/installation/documented.sh "Get a certificate"
+      - run: management/tests/installation/documented.sh "Prepare the server"
+      - run: management/tests/installation/documented.sh "Check the computer"
+      - name: See each check of preflight.sh fail
+        run: sudo management/tests/installation/preflight.sh /srv/proteodesk 2>&1 | tee "$LOGS/preflight.log"
+      - run: management/tests/installation/documented.sh "Start the server"
+      - name: Build the image of the stock clients
+        run: management/tests/lab/lab.sh client
+      - name: Work with the server
+        run: |
+          sudo env API_URL=https://desk.example.com INSTALLATION=/srv/proteodesk \
+            "AUTHORITY=$PWD/../certificate/authority.crt" "SSL_CERT_FILE=$PWD/../certificate/authority.crt" PYTHONDONTWRITEBYTECODE=1 \
+            python3 management/tests/installation/journey.py 2>&1 | tee "$LOGS/journey.log"
+      - name: Check the running server again
+        run: management/tests/installation/documented.sh "Check the computer"
+      - name: Save the logs
+        if: failure()
+        run: |
+          management/tests/lab/lab.sh logs "$LOGS/clients" || echo 'the clients did not run'
+          cd /srv/proteodesk
+          sudo docker compose logs --no-color --timestamps 2>&1 | tee "$LOGS/server.log" | tail -n 60
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installation-${{ matrix.runner }}
+          path: management/tests/installation/target

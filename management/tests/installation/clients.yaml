@@ -1,0 +1,12 @@
+# The two stock clients of the laboratory as devices of an installation on this computer. Used after ../lab/compose.yaml.
+# They have a network of their own and reach the server only through its published ports, like any other device.
+x-client: &client
+  extra_hosts: ["desk.example.com=host-gateway"]
+
+services:
+  target: *client
+  controller: *client
+
+networks:
+  lab:
+    internal: false
