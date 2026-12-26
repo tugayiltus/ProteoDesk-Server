@@ -7,12 +7,14 @@ A refusal counts only when the target reports no new login and the client shows 
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -27,6 +29,8 @@ SEED = json.loads((LAB / "../../contracts/fixtures/seed.json").read_text())
 PASSWORD = "lab-Synthetic-1"
 SECOND = "proteodesk-lab-second"
 SETTINGS = "/root/.config/rustdesk/RustDesk_local.toml"
+PREVIOUS, CURRENT = "/usr/local/bin/rustdesk", "/usr/local/bin/proteodesk"
+PREVIOUS_IDENTITY, CURRENT_IDENTITY = "/root/.config/rustdesk/RustDesk.toml", "/root/.config/proteodesk/ProteoDesk.toml"
 # By container name: "compose exec" may pick a second container of the service while a check runs one.
 TARGET, CONTROLLER = (["docker", "exec", f"proteodesk-lab-{service}-1"] for service in ("target", "controller"))
 OTHER = ["docker", "exec", SECOND]
@@ -93,6 +97,17 @@ def types(machine: list[str], tries: int = 5) -> bool:
         if sh(TARGET, "cat /tmp/typed") == "ok":
             return True
     return False
+
+
+def key(identity: str) -> str:
+    """The start of the hash of the key pair in a settings file of the target. The key itself is never printed."""
+    pair = tomllib.loads(sh(TARGET, f"cat {identity}")).get("key_pair")
+    return hashlib.sha256(json.dumps(pair).encode()).hexdigest()[:12] if pair and pair[0] else ""
+
+
+def running() -> str:
+    """The program of the client that runs on the target, when it is a built one."""
+    return sh(TARGET, "readlink /proc/$(pgrep -f '^/usr/local/bin/[a-z]+ --server' | head -1)/exe")
 
 
 def logins() -> int:
@@ -366,7 +381,11 @@ def main() -> int:
         allowed("managed: the new ID, relay", CONTROLLER, "Relay")
 
     def case_upgrade() -> None:
-        """The client of build-client.sh replaces the previous one, which lab.sh built client-previous put on the target."""
+        """A user replaces the previous client, which has the names of RustDesk, with the client of build-client.sh.
+
+        The previous one comes from lab.sh built client-previous. The new one takes over nothing by itself, so the user
+        stops it and runs its command for that.
+        """
         hbbs()
         kept = ("id", "rustdesk_id", "owner", "device_group", "enrolled", "verified")
         strategy = console.call("POST", "/strategies", {"name": "Upgrade lab", "options": {"enable-audio": "N"}})["id"]
@@ -377,11 +396,34 @@ def main() -> int:
             return shown["current"] and (shown["delivery"] or {}).get("applied_revision") == revision
 
         check("upgrade: the previous client applies a strategy", wait(lambda: applied(1), PATIENCE) and option("enable-audio") == "N", option("enable-audio"))
-        before, old = console.devices()[target], sh(TARGET, f"sha256sum {BUILT_CLIENT}")
-        subprocess.run(["docker", "cp", str(LAB / "target/client/rustdesk"), f"{TARGET[-1]}:{BUILT_CLIENT}"], check=True, capture_output=True)
-        new = sh(TARGET, f"sha256sum {BUILT_CLIENT}")
-        check("upgrade: the target has another program", old != new, (old[:12], new[:12], (LAB / "target/client/commit").read_text().strip()))
+        before, old = console.devices()[target], key(PREVIOUS_IDENTITY)
+        check("upgrade: the previous client runs and has a key", running() == PREVIOUS and old != "", (running(), old))
+
+        subprocess.run(["docker", "cp", str(LAB / "target/client/proteodesk"), f"{TARGET[-1]}:{CURRENT}"], check=True, capture_output=True)
+        sh(TARGET, f"echo {CURRENT} > /etc/lab-client")
         restart()
+        started = wait(lambda: run_client(TARGET, "--get-id")[1] != "", PATIENCE)
+        check("upgrade: the new client runs", started and running() == CURRENT, (running(), (LAB / "target/client/commit").read_text().strip()))
+        # The ID comes from the network card, so it can be the same. The key and the settings tell the two apart.
+        own, server, audio = key(CURRENT_IDENTITY), option("custom-rendezvous-server"), option("enable-audio")
+        check("upgrade: without the command it has settings of its own", own != old and server == "" and audio == "", (own or "no key yet", server, audio))
+        check("upgrade: the earlier settings stay as they were", key(PREVIOUS_IDENTITY) == old, "")
+
+        command = "--take-over-settings"
+        code, text = run_client(TARGET, command, "--replace")
+        check("upgrade: the command refuses while the new client runs", code == 1 and "Close ProteoDesk" in text, (code, text))
+        sh(TARGET, "touch /etc/lab-client-stopped")
+        restart()
+        code, text = run_client(TARGET, command)
+        check("upgrade: the command does not replace settings unasked", code == 1 and "With --replace" in text, (code, text))
+        code, text = run_client(TARGET, command, "--replace")
+        check("upgrade: the command takes over the settings", code == 0 and "ProteoDesk has taken over the identity and the settings of RustDesk" in text, (code, text))
+        # The command warns that only one of the two may run from now on.
+        sh(TARGET, f"rm {PREVIOUS} /etc/lab-client-stopped")
+        restart()
+        same = wait(lambda: run_client(TARGET, "--get-id")[1].endswith(target), PATIENCE)
+        check("upgrade: the ID is the same", same, (target, run_client(TARGET, "--get-id")[1]))
+        check("upgrade: the key is the same", key(CURRENT_IDENTITY) == old and running() == CURRENT, (old, key(CURRENT_IDENTITY)))
         check("upgrade: the new client keeps the strategy", wait(lambda: option("enable-audio") == "N", PATIENCE), option("enable-audio"))
         console.call("PUT", f"/strategies/{strategy}", {"name": "Upgrade lab", "options": {"enable-camera": "N"}})
         arrived = wait(lambda: applied(2), PATIENCE)
