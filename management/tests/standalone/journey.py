@@ -1,4 +1,4 @@
-"""The journey of run.sh: set up, work, upgrade, work, restart, work. Then nothing of ours may have asked for the internet."""
+"""The journey of run.sh: set up, work, upgrade the service, work, upgrade hbbs and hbbr, work, restart, work. Then nothing of ours may have asked for the internet."""
 
 import json
 import os
@@ -36,6 +36,7 @@ ADDRESSES = {
 # While a container is away, the resolver of Docker passes its name on like any other. That is not a question of ours.
 INSIDE = {f"name {name}." for name in (*ADDRESSES.values(), "api")}
 STOCK_CLIENTS = {"target", "controller"}
+VENDOR = "name api.rustdesk.com."  # The older hbbs still asks it for updates.
 
 
 def compose(*arguments: str) -> str:
@@ -117,11 +118,22 @@ def state(console: Console) -> dict:
     return {"users": users, "devices": devices, "connections": console.call("GET", "/connections?page_size=1")["total"]}
 
 
-def outbound() -> None:
-    """Which container sent what out of the network. The clients are the stock ones, so theirs is only a note."""
+def recorded() -> list[str]:
+    return Path(os.environ["STANDALONE_OUTBOUND"]).read_text().splitlines()
+
+
+def server_key() -> str:
+    return compose("cp", "hbbs:/root/id_ed25519.pub", "-")
+
+
+def outbound(upgraded: int) -> None:
+    """Which container sent what out of the network. The clients are the stock ones, so theirs is only a note.
+
+    The first lines, "upgraded" many, are from the time of the older hbbs.
+    """
     found: dict[str, dict[str, int]] = {}
-    lines = Path(os.environ["STANDALONE_OUTBOUND"]).read_text().splitlines()
-    for line in lines:
+    lines, older = recorded(), 0
+    for number, line in enumerate(lines):
         packet = re.search(r"IP (\d+\.\d+\.\d+\.\d+)[^ ]* > ([^ ]+): (.*)", line)
         if not packet:
             raise SystemExit(f"unknown line of the recorder: {line}")
@@ -130,6 +142,9 @@ def outbound() -> None:
         what = f"name {name[1]}" if name else f"address {to}"
         if what in INSIDE:
             continue
+        if number < upgraded and ADDRESSES.get(source) == "hbbs" and what == VENDOR:
+            older += 1
+            continue
         seen = found.setdefault(ADDRESSES.get(source, source), {})
         seen[what] = seen.get(what, 0) + 1
     for container, seen in sorted(found.items()):
@@ -137,6 +152,7 @@ def outbound() -> None:
             print(f"note outbound | {container} | {what} | {count} packets", flush=True)
     control = found.get("controller", {})
     check("the recorder sees a name and an address outside", any(ASKED in what for what in control) and any(OUTSIDE in what for what in control), len(lines))
+    check("the older hbbs asked the vendor for updates, so it was the older one", older > 0, older)
     ours = {container: sorted(seen) for container, seen in found.items() if container not in STOCK_CLIENTS}
     check("no server container asks for anything outside", not ours, ours)
 
@@ -172,6 +188,15 @@ def main() -> int:
     console_pages("after the upgrade")
     work("after the upgrade", console, target)
 
+    kept, key = state(console), server_key()
+    os.environ["STANDALONE_SERVERS"] = os.environ["STANDALONE_NEW_SERVERS"]
+    compose("up", "-d", "--no-build", "--no-deps", "hbbr")
+    admission.hbbs(files=COMPOSE)
+    upgraded = len(recorded())
+    check("the upgrade of hbbs and hbbr keeps the key of the server", server_key() == key, "")
+    check("the upgrade of hbbs and hbbr keeps accounts, devices and records", state(console) == kept, kept)
+    work("after the upgrade of hbbs and hbbr", console, target)
+
     kept, asked = state(console), registrations()
     compose("restart")
     check("the service runs after the restart", wait(healthy, 90), "")
@@ -193,7 +218,7 @@ def main() -> int:
     check("the way out is closed", left != 0, left)
     sh(CONTROLLER, f"getent hosts {ASKED}")
     time.sleep(3)
-    outbound()
+    outbound(upgraded)
     print("failed:", failures or "none")
     return 1 if failures else 0
 
