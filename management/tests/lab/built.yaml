@@ -1,0 +1,5 @@
+# The target with the client built by build-client.sh. The controller stays stock.
+services:
+  target:
+    image: proteodesk-lab-client-built
+    build: !reset null

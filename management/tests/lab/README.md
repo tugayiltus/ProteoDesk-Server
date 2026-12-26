@@ -24,8 +24,27 @@ The checks below need the real management service. `management.sh` starts it wit
 
 `admission.py`, `saved_password.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it, and the hbbr for the region check.
 
+## Client built from source
+
+The checks below need a client of ProteoDesk on the target. The controller stays a stock client. `./build-client.sh` builds the Rust part of the client from the public repository `tugayiltus/ProteoDesk` in a container. The commit is `CLIENT_COMMIT` in that script; change it there to test another one, or set `CLIENT_SOURCE=folder` to build a local source folder with its submodules. The first build takes long and needs more than 10 GB of free disk space.
+
+    ./build-client.sh
+    ./build-hbbs.sh            # only for logs.py
+    ./lab.sh up
+    ./lab.sh built             # puts the built client on the target
+    ./configure.sh
+    ./management.sh python3 strategy.py
+
+| Command | What it checks |
+|---|---|
+| `./management.sh python3 strategy.py` | Strategies are fetched, applied, changed, rolled back, removed and reported, and only over a trusted certificate |
+| `./management.sh python3 logs.py` | Ordered disconnects, file transfers in both directions, an interrupted transfer of 3 GB, and alarms in the logs of the service |
+| `./management.sh python3 device_id.py` | A change of the device ID, also when it is interrupted at each step |
+
+Each of them starts from a new laboratory too (`down`, `up`, `built`, `configure.sh`). A container has no logind, so `logs.py` puts a stand-in for `loginctl` on the target.
+
 ## Not tested here
 
-Clipboard, audio, relay outage during a session, reconnect inside an open session, side switching, NAT traversal across real networks, amd64, Wayland, and Windows, macOS, Android or iOS endpoints. The checks of strategies, device logs and a changed device ID need a client built from the ProteoDesk sources and are not part of this laboratory yet.
+Clipboard, audio, relay outage during a session, reconnect inside an open session, side switching, NAT traversal across real networks, amd64, Wayland, and Windows, macOS, Android or iOS endpoints. The window of the ProteoDesk client is not tested either, because only its Rust part is built.
 
 GitHub Actions runs the laboratory at night and by hand: `.github/workflows/proteodesk-laboratory.yml`.
