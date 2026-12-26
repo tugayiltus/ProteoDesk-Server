@@ -7,7 +7,7 @@
 set -euo pipefail
 # The only place that names the clients under test.
 CLIENT_REPOSITORY=https://github.com/tugayiltus/ProteoDesk
-CLIENT_COMMIT=5548ac07fdb70c2873d8d6bc4a98d44dbfbf82a1
+CLIENT_COMMIT=010d4cdb40309f4341c0e2bd001e1288be00c3a6
 # There is no release yet. This is the last commit before the client got updates from the management service, as the older
 # server in ../standalone/run.sh is the last one before it offered them. It already has strategies, ID changes and orders,
 # and it is from before the client got the names of ProteoDesk, so it has the program, settings and logs of RustDesk.

@@ -182,14 +182,11 @@ def without_server() -> None:
     check("a built client without a server runs", ready and program == PROGRAM and server == "", (program, server))
 
 
-def asked_without_server() -> None:
-    """Whom the commands of a client without a server ask. Only a note: a person runs them, the client does not by itself."""
+def commands_without_server() -> None:
+    """The commands that send a token say that there is no server. outbound() then shows that they asked nobody."""
     for arguments in (["--deploy", "--token", "synthetic"], ["--assign", "--token", "synthetic", "--user_name", "bob"]):
-        before = len(recorded())
-        code, text = run_client(ALONE, *arguments)
-        time.sleep(3)
-        names = {name for line in recorded()[before:] for name in re.findall(r"172\.31\.77\.17\D.* (?:A|AAAA)\? ([^ ]+)", line)}
-        print(f"note without a server | {arguments[0]} | exit {code} | asks for {sorted(names) or 'nothing'} | {text.splitlines()[-1:]}", flush=True)
+        _, text = run_client(ALONE, *arguments)
+        check(f"without a server, {arguments[0]} says so", text.splitlines()[-1:] == ["No API server is configured"], text)
 
 
 def built_client(console: Console, group: str) -> None:
@@ -258,6 +255,7 @@ def main() -> int:
     work("after the restart", console, target)
     if BUILT:
         without_server()
+        commands_without_server()
 
     account = next(row["id"] for row in console.call("GET", "/users?page_size=100")["items"] if row["username"] == "bob")
     login = {"username": "bob", "password": bob["password"], "id": "standalone", "uuid": "c3RhbmRhbG9uZQ=="}
@@ -272,8 +270,6 @@ def main() -> int:
     sh(CONTROLLER, f"getent hosts {ASKED}")
     time.sleep(3)
     outbound(upgraded)
-    if BUILT:
-        asked_without_server()
     print("failed:", failures or "none")
     return 1 if failures else 0
 
