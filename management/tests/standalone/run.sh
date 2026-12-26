@@ -12,12 +12,13 @@ OUT="$HERE/target"
 work="$(mktemp -d)"
 user="$(id -u):$(id -g)"
 export STANDALONE_WORK="$work" STANDALONE_USER="$user" STANDALONE_SERVICE="$OUT/old" STANDALONE_NEW="$OUT/new"
+export STANDALONE_SERVERS="$OUT/old-servers" STANDALONE_NEW_SERVERS="$LAB/target/hbbs"
 export STANDALONE_OUTBOUND="$OUT/outbound.log" PROTEODESK_SERVICE_SECRET="synthetic service secret, only for tests"
 export API_URL=http://172.31.77.12:21114
 mkdir -p "$OUT"
 compose() { docker compose -f "$LAB/compose.yaml" -f "$LAB/hbbs.yaml" -f "$HERE/compose.yaml" "$@"; }
 
-# The service of the older version and of this one.
+# The programs of the older version and of this one.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/management/api/target}"
 git -C "$ROOT" worktree add --quiet --detach "$work/source" "$OLD_COMMIT"
 for version in old new; do
@@ -26,9 +27,20 @@ for version in old new; do
   cargo build --locked --manifest-path "$source/management/api/Cargo.toml" --bin proteodesk-management
   cp "$CARGO_TARGET_DIR/debug/proteodesk-management" "$OUT/$version"
 done
+[ -x "$LAB/target/hbbs/hbbs" ] || "$LAB/build-hbbs.sh"
+git -C "$work/source" submodule update --init --quiet
+# Both versions are built in the same folder of this volume, and cargo would take the newer programs for the older source.
+docker volume rm --force proteodesk-lab-target
+"$work/source/management/tests/lab/build-hbbs.sh"
+docker volume rm --force proteodesk-lab-target
+mkdir -p "$STANDALONE_SERVERS"
+cp "$work/source/management/tests/lab/target/hbbs/"{hbbs,hbbr} "$STANDALONE_SERVERS"
+if cmp -s "$STANDALONE_SERVERS/hbbs" "$STANDALONE_NEW_SERVERS/hbbs"; then
+  echo "the older hbbs is the same program as the new one" >&2
+  exit 1
+fi
 git -C "$ROOT" worktree remove --force "$work/source"
 (cd "$ROOT/management/web" && npm ci && npm run build)
-[ -x "$LAB/target/hbbs/hbbs" ] || "$LAB/build-hbbs.sh"
 (umask 077 && "$OUT/new" secrets-key >"$work/secrets-key")
 "$LAB/lab.sh" up # Only for the image of the clients.
 "$LAB/lab.sh" down
