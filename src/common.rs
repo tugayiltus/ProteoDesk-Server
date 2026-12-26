@@ -132,11 +132,14 @@ pub fn set_arg(name: &str, value: &str) {
     std::env::set_var(arg_name(name), value);
 }
 
+/// Shown in the help of `hbbs` and `hbbr`.
+pub const AUTHORS: &str = "ProteoDesk contributors. Based on the RustDesk server by Purslane Ltd.";
+
 #[allow(dead_code)]
 pub fn init_args(args: &str, name: &str, about: &str) {
     let matches = App::new(name)
         .version(crate::version::VERSION)
-        .author("Purslane Ltd. <info@rustdesk.com>")
+        .author(AUTHORS)
         .about(about)
         .args_from_usage(args)
         .get_matches();
@@ -447,30 +450,30 @@ mod tests {
     #[test]
     fn argument_names_ignore_case_and_separator() {
         let aliases = [
-            "RUSTDESK-CONFIG-ALIAS-TEST",
-            "RUSTDESK_CONFIG_ALIAS_TEST",
-            "rustdesk-config-alias-test",
-            "rustdesk_config_alias_test",
-            "RustDesk_Config-Alias_Test",
+            "PROTEODESK-CONFIG-ALIAS-TEST",
+            "PROTEODESK_CONFIG_ALIAS_TEST",
+            "proteodesk-config-alias-test",
+            "proteodesk_config_alias_test",
+            "ProteoDesk_Config-Alias_Test",
         ];
         for alias in aliases {
             std::env::remove_var(alias);
         }
         for alias in aliases {
             std::env::set_var(alias, alias);
-            assert_eq!(get_arg("RUSTDESK_CONFIG_ALIAS_TEST"), alias);
+            assert_eq!(get_arg("PROTEODESK_CONFIG_ALIAS_TEST"), alias);
             std::env::remove_var(alias);
         }
-        set_arg("rustdesk_config_alias_test", "normalized");
+        set_arg("proteodesk_config_alias_test", "normalized");
         assert_eq!(
-            std::env::var("RUSTDESK-CONFIG-ALIAS-TEST").unwrap(),
+            std::env::var("PROTEODESK-CONFIG-ALIAS-TEST").unwrap(),
             "normalized"
         );
-        std::env::set_var("RUSTDESK_CONFIG_ALIAS_TEST", "inherited");
-        set_arg("rustdesk-config-alias-test", "higher-priority");
-        assert_eq!(get_arg("rustdesk_config_alias_test"), "higher-priority");
-        std::env::remove_var("RUSTDESK-CONFIG-ALIAS-TEST");
-        std::env::remove_var("RUSTDESK_CONFIG_ALIAS_TEST");
+        std::env::set_var("PROTEODESK_CONFIG_ALIAS_TEST", "inherited");
+        set_arg("proteodesk-config-alias-test", "higher-priority");
+        assert_eq!(get_arg("proteodesk_config_alias_test"), "higher-priority");
+        std::env::remove_var("PROTEODESK-CONFIG-ALIAS-TEST");
+        std::env::remove_var("PROTEODESK_CONFIG_ALIAS_TEST");
     }
 
     #[test]
@@ -562,7 +565,7 @@ mod tests {
     fn private_key_file_permissions() {
         use std::process::Command;
 
-        const CHILD_ENV: &str = "RUSTDESK_PRIVATE_KEY_TEST_CHILD";
+        const CHILD_ENV: &str = "PROTEODESK_PRIVATE_KEY_TEST_CHILD";
         const CHILD_COMPLETED: &str = "private_key_test_child_completed";
         const TEST_NAME: &str = "common::tests::private_key_file_permissions";
         if std::env::var_os(CHILD_ENV).is_some() {

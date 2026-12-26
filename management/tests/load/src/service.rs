@@ -146,7 +146,7 @@ async fn all<F: Future<Output = anyhow::Result<()>> + Send + 'static>(jobs: impl
     Ok(())
 }
 
-/// One call with an API token, as `rustdesk --deploy` and `--assign` make it.
+/// One call with an API token, as `--deploy` and `--assign` of the client make it.
 async fn with_token(host: String, path: &'static str, token: String, body: Value) -> anyhow::Result<()> {
     let bearer = format!("Bearer {token}");
     let reply = http::send(&host, "POST", path, &[("Authorization", &bearer)], body.to_string().as_bytes())

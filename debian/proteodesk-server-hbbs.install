@@ -1,0 +1,2 @@
+bin/hbbs usr/lib/proteodesk-server
+systemd/proteodesk-hbbs.service lib/systemd/system

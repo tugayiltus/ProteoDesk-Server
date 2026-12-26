@@ -1,0 +1,2 @@
+bin/hbbr usr/lib/proteodesk-server
+systemd/proteodesk-hbbr.service lib/systemd/system

@@ -27,7 +27,7 @@ function AddressBooks({ session }: { session: Session }) {
     <>
       <h1 className="text-xl font-semibold">Shared address books</h1>
       <p className="text-sm text-muted-foreground">
-        The entries are shown and changed in the RustDesk client. Personal address books are not listed here.
+        The entries are shown and changed in the client. Personal address books are not listed here.
       </p>
       {session.is_admin && (
         <TextForm
