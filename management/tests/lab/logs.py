@@ -14,21 +14,12 @@ import urllib.error
 
 from admission import CONTROLLER, client_log, close, hbbs, sh, sign_in, start, types, wait
 from enroll import Console, check, failures, rustdesk
-from strategy import ADDRESS, TARGET, restart, trust_certificate
+from strategy import TARGET, prepare, restart
 from window import picture
 
 NETWORK = "proteodesk-lab_lab"
 ORDER_SECONDS = 60
 SEND, RECEIVE, LOCAL_FILE, REMOTE_FILE = "418 232", "568 232", "100 294", "590 294"
-# The target refuses files while nobody is signed in to its desktop, and a container has no logind to say who is.
-LOGINCTL = """#!/bin/sh
-case "$*" in
-  *State*) echo State=active ;;
-  *Type*) echo Type=x11 ;;
-  show-session*) printf 'State=active\\nSeat=seat0\\nType=x11\\n' ;;
-  *) echo "1 0 root seat0 tty7" ;;
-esac
-"""
 
 
 def click(*positions: str) -> None:
@@ -39,9 +30,7 @@ def click(*positions: str) -> None:
 def main() -> int:
     console = Console(os.environ["API_URL"])
     target = rustdesk(TARGET, "--get-id")[1]
-    trust_certificate()
-    subprocess.run([*TARGET, "sh", "-c", "cat > /usr/bin/loginctl && chmod +x /usr/bin/loginctl"], input=LOGINCTL.encode(), check=True)
-    rustdesk(TARGET, "--option", "api-server", ADDRESS)
+    prepare()
     token = console.call("POST", "/tokens", {"name": "Lab logs", "scopes": ["enroll", "assign"], "days": 1})["token"]
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "bob"]):
         code, text = rustdesk(TARGET, *arguments)

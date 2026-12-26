@@ -76,8 +76,10 @@ refusal() { # name password reason
 
 case_direct() { connect "$PASSWORD"; local r; r=$(type_marker); shot direct; report direct session "$r" "$(path_type); $WAITED"; }
 case_relay() {
-  recreate_hbbs Y; connect "$PASSWORD"; local r; r=$(type_marker); shot relay
-  report relay session "$r" "$(path_type); $WAITED; hbbr: $(compose logs --since 90s hbbr | grep -ciE 'pair|relay') lines"
+  local r before
+  recreate_hbbs Y; before="$(paired hbbr)"; connect "$PASSWORD"; r=$(type_marker); shot relay
+  [ "$(paired hbbr)" -gt "$before" ] || r="$r without a pair in hbbr"
+  report relay session "$r" "$(path_type); $WAITED"
 }
 case_wrong-password() { refusal wrong-password wrong-password 'Wrong password'; }
 case_wrong-key() {

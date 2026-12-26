@@ -20,7 +20,7 @@ The checks below need the real management service. `management.sh` starts it wit
 | `./management.sh python3 keycloak.py` | Sign-in through Keycloak, which runs in a container of its own |
 | `./management.sh python3 directory.py` | Sign-in with a name of OpenLDAP, outage of the directory, groups and removed persons |
 | `./management.sh python3 saved_password.py` | Sessions with a device password from an address book |
-| `./management.sh python3 admission.py [case ...]` | Allowed and refused connections. Cases: baseline, owner, refused, role, device, together, outage |
+| `./management.sh python3 admission.py [case ...]` | Allowed and refused connections. Cases: baseline, owner, refused, role, device, together, outage, password, disabled, reconnect, unmanaged |
 
 `admission.py`, `saved_password.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it, and the hbbr for the region check.
 
@@ -40,11 +40,24 @@ The checks below need a client of ProteoDesk on the target. The controller stays
 | `./management.sh python3 strategy.py` | Strategies are fetched, applied, changed, rolled back, removed and reported, and only over a trusted certificate |
 | `./management.sh python3 logs.py` | Ordered disconnects, file transfers in both directions, an interrupted transfer of 3 GB, and alarms in the logs of the service |
 | `./management.sh python3 device_id.py` | A change of the device ID, also when it is interrupted at each step |
+| `./management.sh python3 admission.py [case ...]` | The same cases as with a stock client, with `managed` in place of `unmanaged`: the service ends a session and changes the device ID |
 
 Each of them starts from a new laboratory too (`down`, `up`, `built`, `configure.sh`). A container has no logind, so `logs.py` puts a stand-in for `loginctl` on the target.
 
+## Mixed versions
+
+The older client is `PREVIOUS_COMMIT` in `build-client.sh`, the older servers are `OLD_COMMIT` in `../standalone/run.sh`. The reasons for both are written there. The controller is a stock client in every case.
+
+| Target | Servers | Commands after `up`, `built` and `configure.sh` |
+|---|---|---|
+| Client of ProteoDesk | stock, no management service | `./cases.sh direct relay restart wrong-password wrong-key offline` |
+| Previous client, then the current one (`upgrade`) | this repository | `./build-client.sh client-previous`, `./lab.sh built client-previous`, then `./management.sh python3 admission.py owner upgrade owner managed` |
+| Client of ProteoDesk | previous | `./previous-server.sh python3 admission.py owner managed` |
+
+`previous-server.sh` replaces the programs in `target/hbbs`. Run `build-hbbs.sh` again before the next check of the current servers.
+
 ## Not tested here
 
-Clipboard, audio, relay outage during a session, reconnect inside an open session, side switching, NAT traversal across real networks, amd64, Wayland, and Windows, macOS, Android or iOS endpoints. The window of the ProteoDesk client is not tested either, because only its Rust part is built.
+Clipboard, audio, relay outage during a session, side switching, direct connections by IP address, a client of ProteoDesk as the controller, NAT traversal across real networks, amd64, Wayland, and Windows, macOS, Android or iOS endpoints. The window of the ProteoDesk client is not tested either, because only its Rust part is built.
 
 GitHub Actions runs the laboratory at night and by hand: `.github/workflows/proteodesk-laboratory.yml`.
