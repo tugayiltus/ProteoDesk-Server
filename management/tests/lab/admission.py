@@ -361,6 +361,8 @@ def main() -> int:
         moved = wait(lambda: console.devices().get(new, {}).get("id") == device and rustdesk(TARGET, "--get-id")[1].endswith(new), PATIENCE)
         check("managed: the target changes its ID", moved, (told, new))
         target = rustdesk(TARGET, "--get-id")[1]
+        # The device first registers its new ID by itself, and only later answers a new hbbs.
+        time.sleep(16)
         hbbs(relay="Y")
         allowed("managed: the new ID, relay", CONTROLLER, "Relay")
 
