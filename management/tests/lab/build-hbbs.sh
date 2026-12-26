@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the hbbs of this repository as a static Linux program for the laboratory: target/hbbs/hbbs. The source is mounted read-only.
+# Build hbbs and hbbr of this repository as static Linux programs for the laboratory: target/hbbs/. The source is mounted read-only.
 set -euo pipefail
 LAB="$(cd "$(dirname "$0")" && pwd)"
 SOURCE="$(cd "$LAB/../../.." && pwd)"
@@ -13,6 +13,6 @@ docker run --rm --cpus 3 --memory 3g \
     apk add --quiet --no-progress musl-dev make pkgconf git openssl-dev openssl-libs-static
     # gen_version writes into the source folder.
     mkdir /build && cd /source && tar -c --exclude=./management --exclude=./.git --exclude=./target . | tar -x -C /build
-    cd /build && cargo build --locked --release -p hbbs --bin hbbs
-    cp /target/release/hbbs /out/hbbs'
-file "$LAB/target/hbbs/hbbs"
+    cd /build && cargo build --locked --release -p hbbs --bin hbbs --bin hbbr
+    cp /target/release/hbbs /target/release/hbbr /out/'
+file "$LAB/target/hbbs/hbbs" "$LAB/target/hbbs/hbbr"
