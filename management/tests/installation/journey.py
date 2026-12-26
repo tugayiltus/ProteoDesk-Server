@@ -149,8 +149,8 @@ def main() -> int:
     # The console has no such page, so it answers 404 itself.
     check("the question of hbbs has no way in from outside", fetch("/internal/v1/admission", {})[0] in (404, 405), "")
     check("the database and the service have no port outside", closed(5432) and closed(21114), "")
-    root = compose("ps", "--format", "{{.Service}} {{.Health}}").stdout.split("\n")
-    check("every service is healthy", sorted(filter(None, root)) == [f"{name} healthy" for name in ("console", "database", "hbbr", "hbbs", "management")], root)
+    health = compose("ps", "--format", "{{.Service}} {{.Health}}").stdout.split("\n")
+    check("every service is healthy", sorted(filter(None, health)) == [f"{name} healthy" for name in ("console", "database", "hbbr", "hbbs", "management")], health)
 
     code = compose("exec", "management", "proteodesk-management", "setup-code").stdout.strip()
     check("the first administrator is made with the setup code", fetch("/admin/v1/setup", {"code": code, **ADMIN})[0] < 300, "")

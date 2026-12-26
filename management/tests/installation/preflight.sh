@@ -93,9 +93,10 @@ mount -t tmpfs -o size=64m tmpfs "$work/small"
 cp -a "$original" "$work/small/copy"
 refused 'too little storage' 'MiB of free space, but the server needs' "$preflight" --installation "$work/small/copy"
 
-certificate() { # days, address: a new certificate for the copy, with its key
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days "$1" -subj /CN=test -addext "subjectAltName=DNS:$2" \
-        -keyout "$work/new.key" -out "$work/new.crt" 2>/dev/null
+certificate() { # days, address: a new certificate for the copy, with its key. With -1 day it ended yesterday.
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=test -addext "subjectAltName=DNS:$2" \
+        -keyout "$work/new.key" -out "$work/new.csr"
+    openssl x509 -req -in "$work/new.csr" -signkey "$work/new.key" -days "$1" -copy_extensions copy -out "$work/new.crt"
     # Into the files that are there, so that their owners and modes stay.
     cat "$work/new.key" >"$copy/keys/server.key"
     cat "$work/new.crt" >"$copy/keys/server.crt"
@@ -104,8 +105,7 @@ fresh
 certificate 1 desk.example.com
 check
 passed 'another good certificate has no problem'
-certificate 0 desk.example.com
-sleep 2
+certificate -1 desk.example.com
 refused 'an old certificate' 'server.crt is no longer valid' check
 certificate 1 other.example.com
 refused 'a certificate for another name' 'server.crt is not for the address desk.example.com' check
