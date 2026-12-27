@@ -6,7 +6,7 @@ SERVICE=proteodesk-hbbs.service
 systemctl --system daemon-reload >/dev/null || true
 
 if [ "$1" = "purge" ]; then
-	rm -rf /var/lib/proteodesk-server/ /var/log/proteodesk-server/proteodesk-hbbs.*
+	rm -rf /var/lib/proteodesk-server/ /var/log/proteodesk-server/hbbs.*
 	deb-systemd-helper purge "${SERVICE}" >/dev/null || true
 	deb-systemd-helper unmask "${SERVICE}" >/dev/null || true
 fi
