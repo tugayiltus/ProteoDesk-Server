@@ -89,7 +89,7 @@ every_table_counted() { [ "$(wc -l <"$work/counts.before")" -ge 30 ] && grep -q 
 same_server_key() {
     local public
     public=$(sudo cat "$site/data/id_ed25519.pub") && is "$public" "$server_key" &&
-        compose logs --no-log-prefix hbbs | grep -qF "Key: $server_key"
+        compose logs --no-log-prefix hbbs | grep -F "Key: $server_key" >/dev/null
 }
 registrations() {
     sudo python3 -c 'import sqlite3, sys

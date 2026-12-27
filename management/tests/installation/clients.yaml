@@ -1,0 +1,14 @@
+# The two stock clients of the laboratory as devices of an installation on this computer. Used after ../lab/compose.yaml.
+# They have a network of their own and reach the server only through its published ports, like any other device.
+# No name outside this computer resolves, so that they do not register with the public servers of RustDesk before their setup.
+x-client: &client
+  extra_hosts: ["desk.example.com=host-gateway"]
+  dns: ["127.0.0.1"]
+
+services:
+  target: *client
+  controller: *client
+
+networks:
+  lab:
+    internal: false

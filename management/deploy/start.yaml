@@ -1,0 +1,6 @@
+# What "docker compose" reads in the folder of the installation. .env names this file, so that every command also knows
+# the images in images.env, which the update helper changes. The services are in compose.yaml.
+name: proteodesk
+include:
+  - path: compose.yaml
+    env_file: [.env, images.env]
