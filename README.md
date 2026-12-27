@@ -30,6 +30,7 @@ Self-hosted management for remote desktop clients. This repository holds the ID 
 
 - [Server guide](docs/proteodesk/server/README.md): run and set up the services
 - [Web administration guide](docs/proteodesk/web/README.md): use the console
+- [Release guide](docs/proteodesk/release/README.md): verify a download, build from source, release checklist
 
 The client is in [ProteoDesk](https://github.com/tugayiltus/ProteoDesk).
 
