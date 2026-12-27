@@ -3,7 +3,8 @@
 Usage: sudo python3 journey.py   Run after the steps of management/deploy/README.md on the same computer.
 API_URL is the address of the server, INSTALLATION its folder, AUTHORITY the certificate of the authority that signed for
 it. SSL_CERT_FILE has to name the same certificate, so that this program trusts only that one.
-VARIANT is "lan" for a server in the LAN of lan.sh, "proxy" for one there behind a proxy, and not set for any other.
+VARIANT is "lan" for a server in the LAN of lan.sh, "proxy" for one there behind a proxy, "offline" for one from the
+bundle in the folder BUNDLE, and not set for any other.
 """
 
 import hashlib
@@ -39,8 +40,10 @@ NETWORK = "proteodesk-lab_lab"
 # The network that Docker always has. It cannot reach the network of the clients.
 OTHER_NETWORK = "bridge"
 VARIANT = os.environ.get("VARIANT", "")
-SETUP = {"": "Prepare the server", "lan": "Prepare the server in a private LAN", "proxy": "Prepare the server behind a proxy"}[VARIANT]
-if VARIANT:
+SETUP = {"": "Prepare the server", "lan": "Prepare the server in a private LAN", "proxy": "Prepare the server behind a proxy", "offline": "Install from the bundle"}[VARIANT]
+SETUP_FOLDER = os.environ["BUNDLE"] if VARIANT == "offline" else HERE.parents[2]
+IN_LAN = VARIANT in ("lan", "proxy")
+if IN_LAN:
     CLIENTS += ["-f", str(HERE / "lan.yaml")]
     os.environ["SERVER_ADDRESS"] = "192.168.77.10"
 SERVER_NETWORK, CONSOLE_ADDRESS, GATEWAY = "proteodesk_server", "172.31.253.2", "172.31.253.1"
@@ -276,7 +279,7 @@ def main() -> int:
     check("the console shows the device", row.get("enrolled") is True and row.get("owner") == "bob", row.get("owner"))
     refused_without_sign_in(target)
     session("new", console, target, relay=False)
-    if VARIANT:
+    if IN_LAN:
         found = console.call("GET", "/connections?page_size=1")["items"][0]["address"]
         check("the record of the session has the address of the controller", found == address(CONTROLLER), found)
 
@@ -302,11 +305,11 @@ def main() -> int:
         closed_setup(step, code)
     session("after the restarts", console, target, relay=False)
 
-    if VARIANT:
+    if IN_LAN:
         client_addresses(console)
 
     known, running = state(console), containers()
-    again = subprocess.run([HERE / "documented.sh", SETUP], cwd=HERE.parents[2], capture_output=True, text=True)
+    again = subprocess.run([HERE / "documented.sh", SETUP], cwd=SETUP_FOLDER, capture_output=True, text=True)
     check("a second setup succeeds and says so", again.returncode == 0 and "Nothing was changed" in again.stdout, again.stdout.splitlines()[-1:])
     check("a second setup changes no file", files() == before, len(before))
     compose("up", "-d")
