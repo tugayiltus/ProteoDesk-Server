@@ -1,10 +1,12 @@
 """The update of a server from a newer bundle, seen from outside. Runs after journey.py, with its clients and accounts.
 
 Usage: sudo python3 update.py before | updated | client-refused | client-added | returned
+       sudo python3 update.py candidate-refused VERSION REASON | candidate-added VERSION
 before          remembers the server in the file STATE
 updated         after the update: a new version with the same data, keys and settings
 client-refused  a changed client release in the folder of the updates is refused
 client-added    the unchanged one is accepted
+candidate-...   the same for the release candidate of the server
 returned        after going back: the server of "before"
 The other variables are those of journey.py.
 """
@@ -56,9 +58,9 @@ def works(step: str, console: Console, before: dict) -> None:
     journey.move(journey.OTHER_NETWORK, journey.NETWORK)
 
 
-def import_client(console: Console) -> tuple[int, str]:
+def add_release(console: Console, version: str) -> tuple[int, str]:
     try:
-        console.call("POST", "/updates/releases", {"version": CLIENT_VERSION})
+        console.call("POST", "/updates/releases", {"version": version})
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode()
     return 201, ""
@@ -92,13 +94,20 @@ def main() -> int:
         check(f"{step}: accounts, devices and records are the same", now["state"] == before["state"], "")
         works(step, console, before)
     elif step == "client-refused":
-        code, text = import_client(console)
+        code, text = add_release(console, CLIENT_VERSION)
         check("a changed client release is refused", 400 <= code < 500 and "was changed" in text and not releases(console), (code, text))
     elif step == "client-added":
-        code, text = import_client(console)
+        code, text = add_release(console, CLIENT_VERSION)
         check("the client release is accepted", code == 201 and releases(console) == [CLIENT_VERSION], (code, text))
         # hbbs starts anew when the server goes back.
         STATE.write_text(json.dumps(json.loads(STATE.read_text()) | {"registrations": registrations()}))
+    elif step == "candidate-refused":
+        version, reason = sys.argv[2:]
+        code, text = add_release(console, version)
+        check(f"the release candidate is refused: {reason}", 400 <= code < 500 and reason in text and version not in releases(console), (code, text))
+    elif step == "candidate-added":
+        code, text = add_release(console, sys.argv[2])
+        check("the release candidate is accepted", code == 201 and sys.argv[2] in releases(console), (code, text))
     else:
         raise SystemExit(__doc__)
     return 1 if failures else 0

@@ -2,14 +2,16 @@
   "component": "server",
   "compatibility": {
     "updates_from": "0.1.0",
-    "installed_kinds": [],
+    "installed_kinds": [
+      "tar"
+    ],
     "migrations": "../api/migrations",
     "recoverable": []
   },
   "files": [
     {
       "name": "proteodesk-server-*-amd64.tar",
-      "kind": "bundle",
+      "kind": "tar",
       "platform": "linux",
       "architecture": "x86_64",
       "minimum_system": "Docker Engine 25",
@@ -20,7 +22,7 @@
     },
     {
       "name": "proteodesk-server-*-arm64.tar",
-      "kind": "bundle",
+      "kind": "tar",
       "platform": "linux",
       "architecture": "aarch64",
       "minimum_system": "Docker Engine 25",
