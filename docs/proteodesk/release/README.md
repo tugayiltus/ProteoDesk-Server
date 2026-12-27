@@ -32,14 +32,14 @@ management/deploy/build-images.sh
 
 To build one version again, check out its commit first and run `git submodule update --init --recursive`. The release manifest names the commit.
 
-Two builds are not equal in every byte. To compare two builds, make a list on each computer and compare the lists:
+Two builds are equal, except for a few log files with the time of the build. To compare two builds, make a list on each computer and compare the lists:
 
 ```bash
 management/tools/compare-images.py list one.json
 management/tools/compare-images.py compare one.json two.json
 ```
 
-[build-differences.json](../../../management/tools/build-differences.json) names the files that may differ, with the reason. The times of the files and the random build number of the console are not compared.
+[build-differences.json](../../../management/tools/build-differences.json) names the files that may differ, with the reason. The times of the files are not compared.
 
 The client is built from [its own repository](https://github.com/tugayiltus/ProteoDesk/blob/proteodesk/develop/docs/proteodesk/client/README.md).
 
