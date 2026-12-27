@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 LAB = HERE.parent / "lab"
 sys.path.insert(0, str(LAB))
 
-from admission import CONTROLLER, PASSWORD, SEED, TARGET, client_log, close, logins, path, reason, registrations, sh, sign_in, start, types, wait  # noqa: E402
+from admission import CONTROLLER, PASSWORD, SEED, TARGET, client_log, close, delay, logins, path, reason, registrations, sh, sign_in, start, types, wait  # noqa: E402
 from enroll import ADMIN, Console, check, failures, rustdesk  # noqa: E402
 
 URL = os.environ["API_URL"]
@@ -205,6 +205,8 @@ def registered(change) -> bool:
 def attempt(target: str, relay: bool, pairs: Callable[[], int] = relayed) -> tuple[bool, bool, str]:
     """One session. Whether it works, whether it takes the wanted way, and what was seen."""
     before = pairs()
+    if not relay:
+        delay("a direct session", "on")
     start(CONTROLLER, target)
     # Where nothing answers, the client gives up the direct way only after 18 seconds and takes the relay then.
     wait(lambda: "Received first video frame" in client_log(CONTROLLER), 40)
@@ -212,6 +214,8 @@ def attempt(target: str, relay: bool, pairs: Callable[[], int] = relayed) -> tup
     # A client that hbbs sends to the relay does not log its path, so the pairs in hbbr are the proof.
     new = pairs() - before
     close(CONTROLLER)
+    if not relay:
+        delay("a direct session", "off")
     return works, new == 1 if relay else new == 0 and way not in ("Relay", "none"), f"{way}, {new} new pairs in hbbr"
 
 
