@@ -12,6 +12,9 @@ on:
       - management/deploy/build-images.sh
       - management/tools/compare-images.py
       - management/tools/build-differences.json
+      - management/web/next.config.ts
+      - management/web/package-lock.json
+      - management/web/scripts/**
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:

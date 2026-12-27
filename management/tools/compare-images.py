@@ -5,8 +5,7 @@ Usage: compare-images.py list OUT.json            lists the images of build-imag
        compare-images.py compare ONE.json TWO.json  each difference must be written down in build-differences.json
        compare-images.py --self-test
 
-The times of the files are not compared: a build always has its own. The console has a random build number in names and
-texts. It is replaced by one word before the comparison, so every other change still shows.
+The times of the files are not compared: a build always has its own.
 """
 
 import argparse
@@ -25,7 +24,6 @@ SOURCE = HERE.parent.parent
 IMAGES = HERE.parent / "deploy/target/images.env"
 DIFFERENCES = HERE / "build-differences.json"
 PROGRAMS = ("hbbs", "hbbr")
-BUILD_NUMBER = re.compile(r"srv/_next/static/([\w-]+)/_buildManifest\.js")
 KINDS = {tarfile.REGTYPE: "file", tarfile.DIRTYPE: "folder", tarfile.SYMTYPE: "link", tarfile.LNKTYPE: "second name"}
 
 
@@ -35,19 +33,12 @@ def output(*command: str) -> str:
 
 def files_of(archive: Path) -> dict[str, list]:
     with tarfile.open(archive) as tar:
-        found = (BUILD_NUMBER.fullmatch(member.name) for member in tar)
-        number = next((match[1].encode() for match in found if match), None)
-
-        def plain(data: bytes) -> bytes:
-            return data.replace(number, b"BUILD-NUMBER") if number else data
-
         files = {}
         for member in tar:
             content = member.linkname
             if member.isreg():
-                content = hashlib.sha256(plain(tar.extractfile(member).read())).hexdigest()
-            name = plain(member.name.encode()).decode()
-            files[name] = [KINDS.get(member.type, "other"), oct(member.mode), member.uid, member.gid, content]
+                content = hashlib.sha256(tar.extractfile(member).read()).hexdigest()
+            files[member.name] = [KINDS.get(member.type, "other"), oct(member.mode), member.uid, member.gid, content]
         return files
 
 
