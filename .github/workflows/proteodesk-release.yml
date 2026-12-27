@@ -1,0 +1,135 @@
+# The way from the source to a release, in four parts with rights of their own: build, verify, sign and publish.
+# Only a person starts it. Without "release" it ends after "verify".
+# There is no signing key and no approval yet, so "approval" stops each release, and nothing signs or publishes.
+# The files of a run can be downloaded from its page for one day.
+name: proteodesk-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Sign and publish after the approval
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: amd64
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: management/tests/installation/documented.sh "Build the images"
+      - run: management/tests/installation/documented.sh "Install without the internet"
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          management/tools/make-candidate.sh ../bundle "$RUNNER_TEMP/candidate"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/candidate
+          retention-days: 1
+
+  verify:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: candidate-*
+          path: ${{ runner.temp }}/candidates
+      - name: Compare every file with its description, and the content of the bundles with their checksums
+        run: |
+          for candidate in "$RUNNER_TEMP"/candidates/candidate-*; do
+            management/tools/candidate.py check "$candidate"
+            bundle=$(mktemp -d)
+            tar --extract --file "$(find "$candidate" -name '*.tar')" --directory "$bundle"
+            (cd "$bundle" && sha256sum --check --quiet SHA256SUMS)
+          done
+      - name: Make the release manifest
+        run: |
+          management/tools/candidate.py release "$RUNNER_TEMP/release.json" "$RUNNER_TEMP"/candidates/*/candidate.json --channel beta
+          jq --exit-status --arg commit "$GITHUB_SHA" '.commit == $commit and (.packages | length) == 2' "$RUNNER_TEMP/release.json"
+
+  approval:
+    if: inputs.release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Stop on another branch
+        if: github.ref != 'refs/heads/proteodesk/develop'
+        run: |
+          echo '::error::A release is made only from proteodesk/develop. Nothing was signed or published.'
+          exit 1
+
+      # GitHub makes a missing environment by itself, without any protection. So this looks before a job uses one.
+      # The rule for branches is the real protection of the key: another branch can have another version of this file.
+      - name: Stop without a protected environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for environment in signing publication; do
+            protected=$(gh api "repos/$GITHUB_REPOSITORY/environments/$environment" --jq '.deployment_branch_policy != null
+              and ([.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length > 0)') || protected=false
+            [ "$protected" = true ] || {
+              echo "::error::The environment \"$environment\" needs a reviewer and a rule for branches. Nothing was signed or published."
+              exit 1
+            }
+          done
+
+  sign:
+    needs: [verify, approval]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: signing
+    steps:
+      # The owner has not decided yet where the keys are kept. The steps that sign follow that decision.
+      - name: Stop without a signing key
+        env:
+          SIGNING_KEY: ${{ secrets.PROTEODESK_SIGNING_KEY }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || echo '::error::There is no signing key. Nothing was signed.'
+          echo '::error::Signing is not set up. Nothing was signed or published.'
+          exit 1
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: publication
+    permissions:
+      contents: write
+    steps:
+      - name: Stop without a place for the release
+        run: |
+          echo '::error::Publishing is not set up. Nothing was published.'
+          exit 1

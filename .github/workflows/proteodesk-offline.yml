@@ -11,6 +11,7 @@ on:
       - management/tests/installation/**
       - management/tests/lab/lab.sh
       - management/tests/lab/client.Dockerfile
+      - management/tools/make-candidate.sh
       - management/tools/make-sbom.sh
       - management/tools/sbom.py
       - management/tools/candidate*
@@ -101,16 +102,11 @@ jobs:
         run: |
           management/tests/installation/documented.sh "Install without the internet"
           mv ../bundle ../bundle-1
-      - name: List the components of the images
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          management/tools/make-sbom.sh ../sbom 2>&1 | tee "$LOGS/sbom.log"
       - name: Describe the release candidate
         run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          management/tools/make-candidate.sh ../bundle-1 ../sbom 2>&1 | tee "$LOGS/candidate.log"
           version=$(sed -n 's/^PROTEODESK_VERSION=//p' ../bundle-1/images.env)
-          tar --create --file "../sbom/proteodesk-server-$version-$(cat ../bundle-1/architecture).tar" --directory ../bundle-1 .
-          management/tools/candidate.py make ../sbom --rules management/tools/candidate-rules.json \
-            --version "$version" --commit "$(git rev-parse HEAD)" 2>&1 | tee "$LOGS/candidate.log"
           management/tools/candidate.py release "../sbom/release-$version.json" ../sbom/candidate.json --channel beta
           cp ../sbom/{candidate,release-*}.json "$LOGS/"
           echo "CANDIDATE=$version" >>"$GITHUB_ENV"
