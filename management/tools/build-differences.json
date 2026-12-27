@@ -1,0 +1,6 @@
+[
+  { "image": "management", "file": "var/log/apt/*", "reason": "apt writes the time of the installation" },
+  { "image": "management", "file": "var/log/dpkg.log", "reason": "dpkg writes the time of the installation" },
+  { "image": "management", "file": "var/log/alternatives.log", "reason": "dpkg writes the time of the installation" },
+  { "image": "management", "file": "var/cache/ldconfig/aux-cache", "reason": "ldconfig writes the times of the libraries" }
+]
