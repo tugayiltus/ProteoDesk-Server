@@ -273,6 +273,8 @@ check 'and one above the installation' refused "can change the folder $area/shar
     migration migrate --source "$old" --installation "$area/shared/site" --owner root --backup "$backup"
 sudo chown root "$area/shared"
 sudo chmod 1777 "$area/shared"
+# The name of a backup is its second, and the unprotected script above has made one.
+sleep 1
 check 'a folder like /tmp is good enough' to_shared
 
 # The check of a folder that belongs to the user of a server, alone.
