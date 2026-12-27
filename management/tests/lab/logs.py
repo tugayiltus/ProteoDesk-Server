@@ -13,7 +13,7 @@ import time
 import urllib.error
 
 from admission import CONTROLLER, client_log, close, hbbs, sh, sign_in, start, types, wait
-from enroll import Console, check, failures, rustdesk
+from enroll import Console, check, failures, run_client
 from strategy import TARGET, prepare, restart
 from window import picture
 
@@ -34,11 +34,11 @@ def local_files() -> str:
 
 def main() -> int:
     console = Console(os.environ["API_URL"])
-    target = rustdesk(TARGET, "--get-id")[1]
+    target = run_client(TARGET, "--get-id")[1]
     prepare()
     token = console.call("POST", "/tokens", {"name": "Lab logs", "scopes": ["enroll", "assign"], "days": 1})["token"]
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "bob"]):
-        code, text = rustdesk(TARGET, *arguments)
+        code, text = run_client(TARGET, *arguments)
         check(f"the target runs {arguments[0]}", code == 0, text.splitlines()[-1:])
     # A device proves itself first when its client starts.
     restart()
@@ -146,12 +146,12 @@ def main() -> int:
     sh(CONTROLLER, "rm -rf /root/big*")
 
     print("# alarms", flush=True)
-    rustdesk(TARGET, "--option", "whitelist", "192.0.2.1")
+    run_client(TARGET, "--option", "whitelist", "192.0.2.1")
     for _ in range(2):
         start(CONTROLLER, target)
         time.sleep(8)
     close(CONTROLLER)
-    rustdesk(TARGET, "--option", "whitelist", "")
+    run_client(TARGET, "--option", "whitelist", "")
     alarms = [(row["kind"], row["count"], row["address"]) for row in rows("alarms")]
     check("a refused address is one alarm that counts", len(alarms) == 1 and alarms[0][0] == "address_not_allowed" and alarms[0][1] >= 2, alarms)
 

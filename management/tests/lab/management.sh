@@ -33,7 +33,7 @@ health() { docker exec "$proxy" wget -qO /dev/null http://127.0.0.1:21114/admin/
 for _ in $(seq 1 30); do health 2>/dev/null && break; sleep 1; done
 health || { echo "the service does not answer through the proxy" >&2; exit 1; }
 for client in target controller; do
-  docker compose -f "$LAB/compose.yaml" exec -T "$client" rustdesk --option api-server http://api:21114
+  docker compose -f "$LAB/compose.yaml" exec -T "$client" lab-client --option api-server http://api:21114
 done
 echo "ready postgres=$POSTGRES_CONTAINER proxy=$proxy"
 export LAB_PROXY="$proxy"

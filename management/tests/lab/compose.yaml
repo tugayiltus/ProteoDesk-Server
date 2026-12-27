@@ -34,6 +34,10 @@ services:
   hbbr:
     <<: *server
     command: ["hbbr", "-k", "_"]
+    # The stock 1.1.16 loses a pair when both sides arrive at the same moment: it looks for the other side and stores its own
+    # one under two locks, so both can find nobody (fixed in #721). With one processor it has one worker, and nothing comes
+    # between the two steps. The overlays with the hbbr of this repository take the limit away again.
+    cpuset: "0"
     depends_on: [hbbs]
   target:
     <<: *client

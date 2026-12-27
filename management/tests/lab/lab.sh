@@ -31,7 +31,9 @@ case "${1:-}" in
     ;;
   built)
     built="$LAB/target/${2:-client}"
-    docker build -q -t proteodesk-lab-client-built -f "$LAB/client-built.Dockerfile" "$built"
+    program=proteodesk
+    [ "${2:-client}" != client-previous ] || program=rustdesk
+    docker build -q -t proteodesk-lab-client-built --build-arg "PROGRAM=$program" -f "$LAB/client-built.Dockerfile" "$built"
     echo "the target gets the client $(cat "$built/commit")"
     compose -f "$LAB/built.yaml" up -d --no-build target
     ;;
@@ -39,7 +41,7 @@ case "${1:-}" in
     mkdir -p "${2:?folder}"
     compose logs --no-color --timestamps >"$2/containers.log"
     for client in target controller; do
-      compose cp "$client:/root/.local/share/logs/RustDesk" "$2/$client"
+      compose cp "$client:/root/.local/share/logs" "$2/$client"
     done
     ;;
   down) compose down --volumes --remove-orphans ;;

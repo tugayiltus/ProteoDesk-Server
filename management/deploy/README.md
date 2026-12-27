@@ -187,6 +187,89 @@ sudo systemctl reload nginx
 Another proxy has to do the same: pass on the name in `Host`, use the name for TLS to the console, and put the address
 of the client at the end of `X-Forwarded-For`.
 
+## Install without the internet
+
+A bundle is a folder with everything that the server needs: the images, the Compose files, the programs, this guide and
+the checksums of all files. Make it on a computer with the internet and with the same processor architecture as the
+server, after "Get the source" and "Build the images":
+
+```bash
+management/deploy/make-bundle.sh ../bundle
+```
+
+Carry the folder to the server, for example on a disk. The server needs Docker Engine 25 or later, Docker Compose and
+`openssl`, but not `git`. Run the next commands in the folder of the bundle. Make the certificate as above, on the
+server or elsewhere.
+
+Every program of the bundle first compares all files with the checksums, and refuses a changed, missing or additional
+file before it loads or changes anything. So put nothing into this folder. The checksums find damage, but they do not
+prove who made the bundle: it has no signature yet. Take it only from a source that you trust.
+
+## Install from the bundle
+
+Instead of "Prepare the server" and "Check the computer". For a server behind a proxy add its `--proxy-port`.
+
+```bash
+sudo ./offline.sh install --address desk.example.com \
+    --certificate ../certificate/server.crt --certificate-key ../certificate/server.key
+sudo ./preflight.sh
+```
+
+Then go on with [the start](#start-the-server).
+
+## Update from a newer bundle
+
+```bash
+sudo ./offline.sh update --backup-to ../backup --sealing-key-to ../backup-key
+```
+
+This loads the images, makes a backup with `backup.sh` and starts the new version. The server is not available for about
+a minute. `.env`, the keys and the data stay, but `compose.yaml` and `start.yaml` are replaced, so put your own settings
+only into `.env`. A bundle with an older version is refused.
+
+## Go back to the version from before
+
+The update prints the command for its backup at the end, also when it fails. For the newest backup it is:
+
+```bash
+name=$(sudo ls ../backup | tail -n 1)
+sudo ./restore.sh --backup "../backup/$name" --sealing-key "../backup-key/$name.key" \
+    --installation /srv/proteodesk --replace
+```
+
+What changed on the server after the backup is lost, and everybody has to sign in again. Keep the images of the earlier
+version until you no longer want to go back.
+
+## Prepare client updates without the internet
+
+The server gives updates to the clients from its own storage, so neither the server nor the clients need the internet.
+There is no ProteoDesk release and no signing key yet, so this part has been tested only with test keys. Do this once.
+`../client-update/root.json` is the root of trust: take it only from a source that you trust.
+
+```bash
+sudo install -m 644 ../client-update/root.json /srv/proteodesk/updates/root.json
+sudo install -d -o 10001 -g 10001 -m 700 /srv/proteodesk/updates/packages
+sudo tee -a /srv/proteodesk/.env >/dev/null <<'END'
+PROTEODESK_UPDATE_FOLDER=/updates/packages
+PROTEODESK_UPDATE_ROOT_FILE=/updates/root.json
+END
+cd /srv/proteodesk
+sudo docker compose up -d --wait
+```
+
+## Bring a client update
+
+`../client-update/incoming` is the folder with `metadata` and `targets` of the release.
+
+```bash
+sudo rm -rf /srv/proteodesk/updates/packages/incoming
+sudo cp -r ../client-update/incoming /srv/proteodesk/updates/packages/incoming
+sudo chown -R 10001:10001 /srv/proteodesk/updates/packages/incoming
+```
+
+Then add the version in the console under the releases. The server checks the signatures and the packages, and refuses
+the release when something was changed.
+
 ## Change the server later
 
 Run these commands in `/srv/proteodesk`.
@@ -198,5 +281,11 @@ Run these commands in `/srv/proteodesk`.
 - New certificate: write the new files over `keys/server.crt` and `keys/server.key` with `sudo tee`, which keeps their
   owner and mode, then run `sudo docker compose restart console`. A proxy in front needs the new files too.
 
-`backup.sh` and `restore.sh` in this folder save and restore the server. `backup.sh --help` lists what they need. Keep
+Other guides:
+
+- [Back up and restore the server](BACKUP.md)
+- [Move from a RustDesk server](MIGRATION.md)
+- [Known limits](LIMITS.md)
+
+Keep
 `data/id_ed25519`, `keys/secrets.key` and `.env` secret: with the first one somebody can pretend to be your server.

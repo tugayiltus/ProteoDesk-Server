@@ -1,11 +1,11 @@
 # shellcheck shell=bash
-# What setup.sh, preflight.sh, backup.sh and restore.sh share. Not a program of its own.
+# What setup.sh, preflight.sh, backup.sh, restore.sh, make-bundle.sh and offline.sh share. Not a program of its own.
 # An installation is the folder that the update helper knows: compose.yaml, .env, images.env, keys and data, with the
-# services database, management, hbbs and hbbr. The key that seals secrets is keys/secrets.key. start.yaml is there
-# too when setup.sh made the folder.
+# services database, management, hbbs and hbbr. The key that seals secrets is keys/secrets.key. start.yaml and updates
+# are there too when setup.sh made the folder.
 
 FORMAT=1
-PARTS=(compose.yaml start.yaml .env images.env keys data)
+PARTS=(compose.yaml start.yaml .env images.env keys data updates)
 SEALING_KEY=keys/secrets.key
 BACKUP_FILES=(database.dump files.tar manifest row-counts)
 SUMS=SHA256SUMS
@@ -45,6 +45,16 @@ in_database() { # script, arguments...
 
 # One value of an env file.
 setting() { sed -n "s/^$1=//p" "$2"; } # name, file
+
+# In a bundle of make-bundle.sh every program starts with this check, before it loads or changes anything.
+ARCHITECTURE=architecture
+check_bundle() { # folder
+    local additional
+    [ -f "$1/$SUMS" ] || fail "the bundle is not complete: $SUMS is missing. Nothing was changed"
+    additional=$(cd "$1" && LC_ALL=C comm -13 <(sed 's/^[0-9a-f]*  //' "$SUMS" | LC_ALL=C sort) <(find . ! -type d ! -path "./$SUMS" | LC_ALL=C sort) | paste -sd ' ')
+    [ -z "$additional" ] || fail "the bundle has files that do not belong to it: $additional. Nothing was changed"
+    (cd "$1" && sha256sum --check --strict --quiet "$SUMS") >&2 || fail 'a file of the bundle is missing, damaged or changed. Nothing was changed'
+}
 
 need_root() {
     [ "$(id -u)" = 0 ] || fail 'run this as root: the files of the server belong to several users'
@@ -98,3 +108,6 @@ DROP=$(cat <<'END'
 dropdb --if-exists --force -U "$POSTGRES_USER" "$1"
 END
 )
+
+bundle=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [ -e "$bundle/$ARCHITECTURE" ] || [ -e "$bundle/$SUMS" ]; then check_bundle "$bundle"; fi

@@ -23,11 +23,13 @@ TEXTS = [
 CREDIT = "credit to the original project"
 STOCK = "statement about stock clients or servers"
 LAB = "test with stock clients or servers: their names, files and commands"
+PREVIOUS = "test with stock clients, and with the client of ProteoDesk from before its own name, to upgrade it"
 MIGRATION = "migration that has already run, never edited"
 
 # Number of the other mentions in a file. A different number is an error, so that the list stays true.
 PLACES = {
     ".github/workflows/build.yaml": (21, "workflow of the original project, switched off and not edited"),
+    ".github/workflows/proteodesk-guides.yml": (2, STOCK),
     ".github/workflows/proteodesk-migration.yml": (1, STOCK),
     "Cargo.toml": (3, CREDIT + ", and a report that explains a dependency"),
     "README.md": (5, CREDIT),
@@ -45,25 +47,24 @@ PLACES = {
     "management/contracts/internal-api.yaml": (1, "contract between hbbs and service"),
     "management/tests/installation/clients.yaml": (1, LAB),
     "management/tests/installation/journey.py": (6, LAB),
-    "management/tests/lab/README.md": (1, LAB),
-    "management/tests/lab/admission.py": (22, LAB),
-    "management/tests/lab/build-client.sh": (4, LAB),
-    "management/tests/lab/cases.sh": (9, LAB),
-    "management/tests/lab/client-built.Dockerfile": (6, LAB),
-    "management/tests/lab/client-entrypoint.sh": (1, LAB),
-    "management/tests/lab/client.Dockerfile": (5, LAB),
+    "management/tests/installation/move.py": (11, STOCK),
+    "management/tests/installation/update.py": (2, LAB),
+    "management/tests/lab/README.md": (2, PREVIOUS),
+    "management/tests/lab/admission.py": (16, PREVIOUS),
+    "management/tests/lab/build-client.sh": (4, PREVIOUS),
+    "management/tests/lab/cases.sh": (8, LAB),
+    "management/tests/lab/client-built.Dockerfile": (6, PREVIOUS),
+    "management/tests/lab/client.Dockerfile": (6, LAB),
     "management/tests/lab/compose.yaml": (2, LAB),
-    "management/tests/lab/configure.sh": (7, LAB),
-    "management/tests/lab/device_id.py": (4, LAB),
     "management/tests/lab/directory.py": (2, LAB),
-    "management/tests/lab/enroll.py": (12, LAB),
+    "management/tests/lab/enroll.py": (3, LAB),
     "management/tests/lab/keycloak.py": (3, LAB),
-    "management/tests/lab/lab.sh": (5, LAB),
-    "management/tests/lab/logs.py": (5, LAB),
-    "management/tests/lab/management.sh": (1, LAB),
-    "management/tests/lab/saved_password.py": (13, LAB),
+    "management/tests/lab/lab.sh": (5, PREVIOUS),
+    "management/tests/lab/saved_password.py": (9, LAB),
     "management/tests/lab/second_factor.py": (2, LAB),
-    "management/tests/lab/strategy.py": (7, LAB),
+    "management/deploy/LIMITS.md": (2, "the clients and the server that people come from"),
+    "management/deploy/MIGRATION.md": (14, STOCK),
+    "management/deploy/README.md": (1, "the guide for the move"),
     "management/deploy/oss-inventory.sh": (3, STOCK),
     "management/deploy/oss-migrate.sh": (4, STOCK + ", and the name of its backup"),
     "management/deploy/oss-source.sh": (6, STOCK),
@@ -71,8 +72,7 @@ PLACES = {
     "management/tests/migration/common.sh": (2, "image of the stock server"),
     "management/tests/migration/run.sh": (1, "name of the backup of a stock server"),
     "management/tests/recovery/run.sh": (2, "image of the stock server"),
-    "management/tests/standalone/journey.py": (8, LAB),
-    "management/tests/standalone/run.sh": (2, LAB),
+    "management/tests/standalone/journey.py": (3, LAB),
     "management/web/app/invite/page.tsx": (1, STOCK),
     "src/common.rs": (2, CREDIT),
 }

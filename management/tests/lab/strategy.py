@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from enroll import Console, check, failures, rustdesk
+from enroll import Console, check, failures, run_client
 
 LAB = Path(__file__).parent
 FILES = ["docker", "compose", "-f", str(LAB / "compose.yaml"), "-f", str(LAB / "built.yaml")]
@@ -32,7 +32,7 @@ esac
 
 def option(name: str) -> str:
     """The value that the target has now. The command prints nothing for an option that is not set."""
-    lines = rustdesk(TARGET, "--option", name)[1].splitlines()
+    lines = run_client(TARGET, "--option", name)[1].splitlines()
     return lines[-1] if lines else ""
 
 
@@ -46,7 +46,7 @@ def wait(condition: Callable[[], bool]) -> bool:
 
 
 def server_log() -> str:
-    command = "cat /root/.local/share/logs/RustDesk/server/*.log"
+    command = "cat /root/.local/share/logs/*Desk/server/*.log"
     return subprocess.run([*TARGET, "sh", "-c", command], check=True, capture_output=True, text=True).stdout
 
 
@@ -64,7 +64,7 @@ def prepare() -> None:
     """What the built client on the target needs to prove itself and to take files."""
     trust_certificate()
     subprocess.run([*TARGET, "sh", "-c", "cat > /usr/bin/loginctl && chmod +x /usr/bin/loginctl"], input=LOGINCTL.encode(), check=True)
-    rustdesk(TARGET, "--option", "api-server", ADDRESS)
+    run_client(TARGET, "--option", "api-server", ADDRESS)
 
 
 def distrust_certificate() -> None:
@@ -76,12 +76,12 @@ def main() -> int:
     token = console.call("POST", "/tokens", {"name": "Lab strategy", "scopes": ["enroll"], "days": 1})["token"]
     group = console.call("POST", "/device-groups", {"name": "Strategy lab"})["id"]
     trust_certificate()
-    rustdesk(TARGET, "--option", "api-server", ADDRESS)
+    run_client(TARGET, "--option", "api-server", ADDRESS)
     ids = {}
     for name, machine in (("target", TARGET), ("controller", CONTROLLER)):
-        code, text = rustdesk(machine, "--deploy", "--token", token)
+        code, text = run_client(machine, "--deploy", "--token", token)
         check(f"the {name} enrolls", code == 0 and "Device deployed" in text, (code, text))
-        ids[name] = console.devices()[rustdesk(machine, "--get-id")[1]]["id"]
+        ids[name] = console.devices()[run_client(machine, "--get-id")[1]]["id"]
         console.call("PATCH", f"/devices/{ids[name]}", {"device_group_id": group})
 
     def delivery(name: str = "target") -> dict:
@@ -93,10 +93,14 @@ def main() -> int:
 
     created = console.call("POST", "/strategies", {"name": "Lab", "options": {"enable-audio": "N", "access-mode": "view"}})
     strategy = f"/strategies/{created['id']}"
-    console.call("PUT", f"/device-groups/{group}/strategy", {"strategy_id": created["id"]})
+    refusal = f"{ADDRESS}/api/heartbeat failed"
     distrust_certificate()
-    restart()
-    check("the client refuses a certificate that it does not trust", wait(lambda: f"{ADDRESS}/api/heartbeat failed" in server_log()), "warning in the log")
+    known = server_log().count(refusal)
+    # A client that still runs with the certificate would fetch the strategy at once, so it is assigned while none runs.
+    subprocess.run([*FILES, "stop", "target"], check=True, capture_output=True)
+    console.call("PUT", f"/device-groups/{group}/strategy", {"strategy_id": created["id"]})
+    subprocess.run([*FILES, "start", "target"], check=True, capture_output=True)
+    check("the client refuses a certificate that it does not trust", wait(lambda: server_log().count(refusal) > known), "warning in the log")
     check("no strategy is delivered then", delivery()["delivery"] is None and option("enable-audio") == "", delivery())
     trust_certificate()
     restart()

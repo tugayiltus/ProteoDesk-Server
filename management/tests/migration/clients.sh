@@ -41,7 +41,13 @@ pairs() { # program that prints the log of hbbr
 session() { # how it must run (direct | relayed), program that prints the log of hbbr
     local before new
     before=$(pairs "$2")
-    "$LAB/cases.sh" direct || return 1
+    if [ "$1" = direct ]; then
+        "$LAB/delay.sh" on || return 1
+        "$LAB/cases.sh" direct || { "$LAB/delay.sh" off; return 1; }
+        "$LAB/delay.sh" off || return 1
+    else
+        "$LAB/cases.sh" direct || return 1
+    fi
     new=$(($(pairs "$2") - before))
     if [ "$1" = direct ]; then
         is "$new" 0

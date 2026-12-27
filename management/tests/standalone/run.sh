@@ -2,6 +2,7 @@
 # The whole journey of a self-hosted installation without internet: set up with an older version, upgrade, restart.
 # Every container is on one network. What a container sends out of it is recorded in target/outbound.log and refused.
 # The clients are stock ones. With STANDALONE_CLIENT=built, the target is the ProteoDesk client of ../lab/build-client.sh.
+# Then two more clients run that nobody gives a server: a ProteoDesk one, which must ask nobody outside, and a stock one.
 # It changes the firewall of the computer as root and starts containers, so run it only on a test computer with Linux.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -24,6 +25,11 @@ case "$STANDALONE_CLIENT" in
   built) files+=(-f "$LAB/built.yaml") ;;
   *) echo "STANDALONE_CLIENT is stock or built" >&2; exit 64 ;;
 esac
+clients=(target controller)
+if [ "$STANDALONE_CLIENT" = built ]; then
+  export COMPOSE_PROFILES=alone # Also for the calls of journey.py.
+  clients+=(alone alone-stock)
+fi
 compose() { docker compose "${files[@]}" "$@"; }
 
 # The programs of the older version and of this one.
@@ -52,7 +58,7 @@ git -C "$ROOT" worktree remove --force "$work/source"
 (umask 077 && "$OUT/new" secrets-key >"$work/secrets-key")
 "$LAB/lab.sh" up # Only for the image of the clients.
 if [ "$STANDALONE_CLIENT" = built ]; then
-  [ -x "$LAB/target/client/rustdesk" ] || "$LAB/build-client.sh"
+  [ -x "$LAB/target/client/proteodesk" ] || "$LAB/build-client.sh"
   "$LAB/lab.sh" built
 fi
 "$LAB/lab.sh" down
@@ -65,8 +71,8 @@ finish() {
   code=$?
   if [ "$code" != 0 ]; then
     compose logs --no-color --timestamps >"$OUT/containers.log" 2>&1 || true
-    for client in target controller; do
-      compose cp "$client:/root/.local/share/logs/RustDesk" "$OUT/$client" || true
+    for client in "${clients[@]}"; do
+      compose cp "$client:/root/.local/share/logs" "$OUT/$client" || true
     done
   fi
   compose down --volumes --remove-orphans --timeout 2 || true
