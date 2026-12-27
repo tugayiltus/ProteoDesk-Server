@@ -3,6 +3,7 @@
 Usage: sudo python3 journey.py   Run after the steps of management/deploy/README.md on the same computer.
 API_URL is the address of the server, INSTALLATION its folder, AUTHORITY the certificate of the authority that signed for
 it. SSL_CERT_FILE has to name the same certificate, so that this program trusts only that one.
+ADMINISTRATOR is the name of the first administrator, "root" if it is not set.
 VARIANT is "lan" for a server in the LAN of lan.sh, "proxy" for one there behind a proxy, "offline" for one from the
 bundle in the folder BUNDLE, and not set for any other.
 """
@@ -17,7 +18,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -32,6 +33,7 @@ URL = os.environ["API_URL"]
 HOST = URL.removeprefix("https://")
 INSTALLATION = Path(os.environ["INSTALLATION"])
 AUTHORITY = Path(os.environ["AUTHORITY"]).read_bytes()
+ACCOUNT = ADMIN | {"username": os.environ.get("ADMINISTRATOR", ADMIN["username"])}
 SETTINGS = INSTALLATION / ".env"
 CLIENTS = ["docker", "compose", "-f", str(LAB / "compose.yaml"), "-f", str(HERE / "clients.yaml")]
 # hbbs asks for the key at the first heartbeat and knows the address after the next one, at most 15 seconds later.
@@ -200,19 +202,27 @@ def registered(change) -> bool:
     return True
 
 
+def attempt(target: str, relay: bool, pairs: Callable[[], int] = relayed) -> tuple[bool, bool, str]:
+    """One session. Whether it works, whether it takes the wanted way, and what was seen."""
+    before = pairs()
+    start(CONTROLLER, target)
+    time.sleep(5)
+    works, way = types(CONTROLLER), path(CONTROLLER)
+    # A client that hbbs sends to the relay does not log its path, so the pairs in hbbr are the proof.
+    new = pairs() - before
+    close(CONTROLLER)
+    return works, new == 1 if relay else new == 0 and way not in ("Relay", "none"), f"{way}, {new} new pairs in hbbr"
+
+
 def session(step: str, console: Console, target: str, relay: bool) -> None:
     def newest() -> dict:
         return console.call("GET", "/connections?page_size=1")["items"][0]
 
     kind = "relayed" if relay else "direct"
-    before, pairs = console.call("GET", "/connections?page_size=1")["total"], relayed()
-    start(CONTROLLER, target)
-    time.sleep(5)
-    check(f"{step}: a {kind} session works", types(CONTROLLER), path(CONTROLLER))
-    # A client that hbbs sends to the relay does not log its path, so the pairs in hbbr are the proof.
-    new = relayed() - pairs
-    check(f"{step}: it is {kind}", new == 1 if relay else new == 0 and path(CONTROLLER) not in ("Relay", "none"), f"{path(CONTROLLER)}, {new} new pairs in hbbr")
-    close(CONTROLLER)
+    before = console.call("GET", "/connections?page_size=1")["total"]
+    works, right, found = attempt(target, relay)
+    check(f"{step}: a {kind} session works", works, found)
+    check(f"{step}: it is {kind}", right, found)
     ended = wait(lambda: newest()["state"] == "ended")
     total = console.call("GET", "/connections?page_size=1")["total"]
     check(f"{step}: the console has its record", ended and total == before + 1 and newest()["user"] == "bob", (total - before, newest()["state"]))
@@ -228,16 +238,15 @@ def refused_without_sign_in(target: str) -> None:
     sign_in(CONTROLLER, "bob")
 
 
-def start_clients() -> None:
+def start_clients(key: Path = INSTALLATION / "data/id_ed25519.pub", api_server: str = URL) -> None:
     # Without what they depend on in the laboratory: the servers there are not the ones to test.
     subprocess.run([*CLIENTS, "up", "-d", "--no-build", "--no-deps", "target", "controller"], check=True)
-    key = (INSTALLATION / "data/id_ed25519.pub").read_text().strip()
     for client in (TARGET, CONTROLLER):
         if not wait(lambda client=client: rustdesk(client, "--get-id")[1] != "", 60):
             raise SystemExit("a client did not start")
         trust = "cat > /usr/local/share/ca-certificates/authority.crt && update-ca-certificates"
         subprocess.run([*client[:2], "-i", *client[2:], "sh", "-c", trust], input=AUTHORITY, check=True, capture_output=True)
-        for name, value in (("custom-rendezvous-server", HOST), ("api-server", URL), ("key", key)):
+        for name, value in (("custom-rendezvous-server", HOST), ("api-server", api_server), ("key", key.read_text().strip())):
             rustdesk(client, "--option", name, value)
     rustdesk(TARGET, "--password", PASSWORD)
 
@@ -261,9 +270,9 @@ def main() -> int:
     check("every service is healthy", sorted(filter(None, health)) == [f"{name} healthy" for name in ("console", "database", "hbbr", "hbbs", "management")], health)
 
     code = compose("exec", "management", "proteodesk-management", "setup-code").stdout.strip()
-    check("the first administrator is made with the setup code", fetch("/admin/v1/setup", {"code": code, **ADMIN})[0] < 300, "")
+    check("the first administrator is made with the setup code", fetch("/admin/v1/setup", {"code": code, **ACCOUNT})[0] < 300, "")
     closed_setup("after the setup", code)
-    console = Console(URL)
+    console = Console(URL, ACCOUNT)
     console.call("POST", "/users", {"username": "bob", "password": SEED["users"]["bob"]["password"]})
     console.call("POST", "/device-groups", {"name": "Machines"})
     token = console.call("POST", "/tokens", {"name": "Setup", "scopes": ["enroll", "assign"], "days": 1})["token"]

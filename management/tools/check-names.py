@@ -28,6 +28,7 @@ MIGRATION = "migration that has already run, never edited"
 # Number of the other mentions in a file. A different number is an error, so that the list stays true.
 PLACES = {
     ".github/workflows/build.yaml": (21, "workflow of the original project, switched off and not edited"),
+    ".github/workflows/proteodesk-guides.yml": (2, STOCK),
     ".github/workflows/proteodesk-migration.yml": (1, STOCK),
     "Cargo.toml": (3, CREDIT + ", and a report that explains a dependency"),
     "README.md": (5, CREDIT),
@@ -45,6 +46,7 @@ PLACES = {
     "management/contracts/internal-api.yaml": (1, "contract between hbbs and service"),
     "management/tests/installation/clients.yaml": (1, LAB),
     "management/tests/installation/journey.py": (6, LAB),
+    "management/tests/installation/move.py": (10, STOCK),
     "management/tests/installation/update.py": (2, LAB),
     "management/tests/lab/README.md": (1, LAB),
     "management/tests/lab/admission.py": (22, LAB),
@@ -65,6 +67,9 @@ PLACES = {
     "management/tests/lab/saved_password.py": (13, LAB),
     "management/tests/lab/second_factor.py": (2, LAB),
     "management/tests/lab/strategy.py": (7, LAB),
+    "management/deploy/LIMITS.md": (2, "the clients and the server that people come from"),
+    "management/deploy/MIGRATION.md": (14, STOCK),
+    "management/deploy/README.md": (1, "the guide for the move"),
     "management/deploy/oss-inventory.sh": (3, STOCK),
     "management/deploy/oss-migrate.sh": (4, STOCK + ", and the name of its backup"),
     "management/deploy/oss-source.sh": (6, STOCK),

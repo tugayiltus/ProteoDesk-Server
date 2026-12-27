@@ -71,7 +71,7 @@ def releases(console: Console) -> list[str]:
 def main() -> int:
     step = sys.argv[1]
     check("the service answers", wait(journey.healthy, 90), "")
-    console = Console(journey.URL)
+    console = Console(journey.URL, journey.ACCOUNT)
     if step == "before":
         STATE.write_text(json.dumps(look(console)))
     elif step in ("updated", "returned"):

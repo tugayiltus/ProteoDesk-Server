@@ -1,0 +1,153 @@
+# Moves a stock server to a new installation, makes and restores backups, and goes back to the stock server, with the
+# commands of management/deploy/MIGRATION.md, BACKUP.md and README.md.
+name: proteodesk-guides
+
+on:
+  pull_request:
+    branches: [proteodesk/develop]
+    paths:
+      - .github/workflows/proteodesk-guides.yml
+      - management/deploy/**
+      - management/tests/installation/**
+      - management/tests/migration/peers.py
+      - management/tests/lab/lab.sh
+      - management/tests/lab/client.Dockerfile
+      - management/web/Caddyfile
+      - management/web/package-lock.json
+      - management/api/Cargo.lock
+      - Cargo.lock
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # With pipefail, so tee does not hide a failure.
+
+jobs:
+  guides:
+    name: guides (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      LOGS: ${{ github.workspace }}/management/tests/installation/target
+      TESTS: ${{ github.workspace }}/management/tests/installation
+      # For journey.py, update.py and move.py.
+      API_URL: https://desk.example.com
+      INSTALLATION: /srv/proteodesk
+      ADMINISTRATOR: admin
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Prepare this computer
+        run: |
+          mkdir -p "$LOGS"
+          echo '127.0.0.1 desk.example.com' | sudo tee -a /etc/hosts
+          {
+            echo "AUTHORITY=$(realpath ..)/certificate/authority.crt"
+            echo "SSL_CERT_FILE_OF_SERVER=$(realpath ..)/certificate/authority.crt"
+            echo "STATE=$(realpath ..)/state.json"
+            echo "OLD_STATE=$(realpath ..)/old-state.json"
+          } >>"$GITHUB_ENV"
+          # Runs a Python test as root, with the authority of the server as the only one that it trusts.
+          cat >../as-root.sh <<'END'
+          #!/usr/bin/env bash
+          exec sudo --preserve-env=API_URL,INSTALLATION,ADMINISTRATOR,PYTHONDONTWRITEBYTECODE,AUTHORITY,STATE,OLD_STATE \
+              env "SSL_CERT_FILE=$SSL_CERT_FILE_OF_SERVER" python3 "$@"
+          END
+          chmod +x ../as-root.sh
+      - run: '"$TESTS/documented.sh" "Build the images" 2>&1 | tee "$LOGS/build.log"'
+      - run: '"$TESTS/documented.sh" "Get a certificate"'
+      - name: Build the image of the stock clients
+        run: management/tests/lab/lab.sh client
+      - name: Work with a stock server
+        run: ../as-root.sh "$TESTS/move.py" old 2>&1 | tee "$LOGS/old.log"
+
+      - name: Prepare the new server while the old one runs
+        run: |
+          "$TESTS/documented.sh" "What you need" MIGRATION.md
+          "$TESTS/documented.sh" "See what can move" MIGRATION.md | tee "$LOGS/inventory.log"
+          for line in 'version: 1.1.16' 'devices: 52' 'management service cannot use: 1.'; do
+            grep -F "$line" "$LOGS/inventory.log"
+          done
+          "$TESTS/documented.sh" "Prepare the server"
+          "$TESTS/documented.sh" "Prepare the new server" MIGRATION.md
+          ../as-root.sh "$TESTS/move.py" accounts
+          "$TESTS/documented.sh" "Rehearse the move" MIGRATION.md
+      - name: See the ports and the backup refused while the old server runs
+        run: |
+          if output=$("$TESTS/documented.sh" "Check the computer" 2>&1); then exit 1; fi
+          grep -F 'another program uses port 21116/udp' <<<"$output"
+          if output=$("$TESTS/documented.sh" "Make a backup of the old server" MIGRATION.md 2>&1); then exit 1; fi
+          grep -F 'a running server uses /srv/rustdesk/data' <<<"$output"
+      - name: Stop, back up and rehearse
+        run: |
+          "$TESTS/documented.sh" "Stop the old server" MIGRATION.md
+          "$TESTS/documented.sh" "Make a backup of the old server" MIGRATION.md
+          "$TESTS/documented.sh" "Rehearse the move" MIGRATION.md
+          "$TESTS/documented.sh" "Check the computer"
+          ../as-root.sh "$TESTS/move.py" stopped 2>&1 | tee "$LOGS/stopped.log"
+      - name: Move
+        run: |
+          "$TESTS/documented.sh" "Move" MIGRATION.md
+          "$TESTS/documented.sh" "Check the new server" MIGRATION.md
+      - name: Work with the new server
+        run: ../as-root.sh "$TESTS/move.py" moved 2>&1 | tee "$LOGS/moved.log"
+
+      - name: Back up the server, then damage it
+        run: |
+          ../as-root.sh "$TESTS/update.py" before
+          "$TESTS/documented.sh" "Make a backup" BACKUP.md
+          "$TESTS/documented.sh" "See the version of a backup" BACKUP.md | tee "$LOGS/version.log"
+          grep -F "proteodesk-hbbs:" "$LOGS/version.log" | grep -F -- "-$(git describe --always --dirty --abbrev=12 --exclude '*')"
+          ../as-root.sh "$TESTS/move.py" damaged 2>&1 | tee "$LOGS/damaged.log"
+      - name: Restore on the same computer
+        run: |
+          "$TESTS/documented.sh" "Restore on the same computer" BACKUP.md
+          "$TESTS/documented.sh" "Check the computer"
+          ../as-root.sh "$TESTS/update.py" returned 2>&1 | tee "$LOGS/restored.log"
+          ../as-root.sh "$TESTS/move.py" restored 2>&1 | tee -a "$LOGS/restored.log"
+
+      - name: Go back to the old server
+        run: |
+          "$TESTS/documented.sh" "Go back to the old server" MIGRATION.md
+          ../as-root.sh "$TESTS/move.py" returned 2>&1 | tee "$LOGS/returned.log"
+
+      - name: Remove everything but the backup and the images
+        run: |
+          sudo docker rm --force hbbs hbbr
+          (cd /srv/proteodesk && sudo docker compose down --volumes)
+          sudo rm -rf /srv/proteodesk /srv/proteodesk.replaced-* /srv/rustdesk
+          ls /srv
+      - name: Restore on a new computer
+        run: |
+          "$TESTS/documented.sh" "Restore on a new computer" BACKUP.md
+          "$TESTS/documented.sh" "Check the computer"
+          ../as-root.sh "$TESTS/update.py" returned 2>&1 | tee "$LOGS/new-computer.log"
+
+      - name: Save the logs
+        if: failure()
+        run: |
+          management/tests/lab/lab.sh logs "$LOGS/clients" || echo 'the clients did not run'
+          for server in hbbs hbbr; do docker logs "$server" >"$LOGS/old-$server.log" 2>&1 || echo "no old $server"; done
+          cd /srv/proteodesk || exit 0 # The run failed before the setup.
+          sudo docker compose logs --no-color --timestamps 2>&1 | tee "$LOGS/server.log" | tail -n 60
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guides-${{ matrix.runner }}
+          path: management/tests/installation/target
