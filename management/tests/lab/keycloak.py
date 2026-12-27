@@ -25,7 +25,7 @@ from admission import CONTROLLER, SEED, SETTINGS, sh, wait
 from enroll import Console, check, failures
 from window import ADDRESS_BOOK, OPEN_LOGIN, click, database, picture, signed_in, window
 
-IMAGE = "quay.io/keycloak/keycloak:26.8.2"
+IMAGE = "quay.io/keycloak/keycloak:26.8.2@sha256:8671e6d0c04be1cbad611282a4f01180c548af08a2b028686b00245e90c24406"
 PUBLIC_ADDRESS = os.environ["PROTEODESK_PUBLIC_ADDRESS"]
 AUTHORITY = os.environ["PROTEODESK_PROVIDER_CA_FILE"]
 CLIENT, SECRET, PASSWORD = "proteodesk", "synthetic-client-secret", "synthetic-ada-password"

@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../api"
 POSTGRES_IMAGE=postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
-LDAP_IMAGE=osixia/openldap:1.5.0
+LDAP_IMAGE=osixia/openldap:1.5.0@sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 container="$(docker run -d --rm --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=synthetic -p 127.0.0.1::5432 "$POSTGRES_IMAGE" -c fsync=off -c max_connections=200)"

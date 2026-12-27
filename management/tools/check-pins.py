@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True).stdout.strip())
-FILES = (".github/workflows/proteodesk-*", "management/**", "proteodesk/**", "tools/proteodesk/**", "libs/portable/requirements.txt")
+FILES = (".github/workflows/proteodesk-*", "management/**", "proteodesk/**", "tools/proteodesk/**", "tests/guards/**", "libs/portable/requirements.txt")
 SELF = Path(__file__).name
 # A checksum has to follow a download within this number of lines.
 CHECKSUM_DISTANCE = 12
@@ -19,8 +19,14 @@ CHECKSUM_DISTANCE = 12
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}\b")
 CHECKSUM = re.compile(r"sha256sum|shasum -a 256|sha256 -c|Get-FileHash")
 LOCAL_IMAGE = re.compile(r"^(scratch$|proteodesk[-/]|\$\{)")
-# Names of images in commands. A name of a new image has to be added here.
-IMAGE_IN_COMMAND = re.compile(r"(?<![\w./-])((?:alpine|busybox|caddy|debian|node|postgres|rust|ubuntu):\w[\w.-]*)(?![\w.-]*@sha256:)")
+# Any name with a version is taken for an image. A number of four or more digits is a port.
+IMAGE_IN_COMMAND = re.compile(
+    r"(?<![\w./:@${}-])((?:[a-z0-9][\w.-]*(?::\d+)?/)*[a-z][a-z0-9_.-]*:(?:latest|stable|edge|v?\d{1,3}(?![\d])[\w.-]*))(?![\w.-]*@sha256:)(?![\w./:-])"
+)
+REQUEST = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|iwr)(?:\.exe)?\s")
+OUTSIDE = re.compile(r"https?://(?!127\.0\.0\.1|localhost|\[::1\])[\w$]")
+# Only the target of the answer counts, not the one of the error messages.
+NO_ANSWER = re.compile(r"(?:\s-\w*o|--output|-OutFile)[ =]?(?:/dev/null|NUL|\$null)\b|\s-\w*I\b|--head\b")
 COMMANDS = [
     (re.compile(r"\bcargo (?:\+\S+ )?(?:build|check|clippy|install|run|test)\b"), "--locked", "cargo without --locked"),
     (re.compile(r"\bflutter pub get\b"), "--enforce-lockfile", "flutter pub get without --enforce-lockfile"),
@@ -48,7 +54,8 @@ def joined(lines):
 def check(name, text):
     lines = text.splitlines()
     stages = set()
-    for number, line in joined(lines):
+    commands = list(joined(lines))
+    for number, line in commands:
         words = line.split()
         action = re.match(r"\s*(?:- )?uses:\s*(\S+)", line)
         if action and not re.search(r"^\./|@[0-9a-f]{40}$", action[1]):
@@ -62,12 +69,11 @@ def check(name, text):
         image = name.endswith((".yml", ".yaml")) and re.match(r"\s*(?:- )?image:\s*[\"']?([^\s\"']+)", line)
         if image and not (DIGEST.search(image[1]) or LOCAL_IMAGE.search(image[1])):
             yield number, f"image without a digest: {image[1]}"
-        if re.search(r"\b(?:curl|wget|Invoke-WebRequest)\b.*https://", line) and re.search(r"\s(?:-o|-O|--output|-OutFile)\b", line):
-            # A request that throws the answer away asks only whether the address is there.
-            thrown_away = re.search(r"(?:/dev/null|\bNUL\b|\$null)", line)
-            if not (thrown_away or CHECKSUM.search("\n".join(lines[number - 1 : number + CHECKSUM_DISTANCE]))):
+        if REQUEST.search(line) and OUTSIDE.search(line) and not NO_ANSWER.search(line):
+            after = " ".join(text for later, text in commands if number <= later <= number + CHECKSUM_DISTANCE)
+            if re.search(r"\|\s*(?:sudo )?(?:ba|z|da)?sh\b|\|\s*(?:sudo )?python", line) or not CHECKSUM.search(after):
                 yield number, "download without a checksum"
-        if name.endswith((".sh", ".py")) and (match := IMAGE_IN_COMMAND.search(line)):
+        if name.endswith((".sh", ".py")) and (match := IMAGE_IN_COMMAND.search(line)) and not LOCAL_IMAGE.search(match[1]):
             yield number, f"image without a digest: {match[1]}"
         for command, needed, problem in COMMANDS:
             if command.search(line) and not (needed and needed in line):
@@ -86,6 +92,13 @@ def self_test():
         ("a.yaml", "  image: postgres:17", f"  image: postgres:17{digest}"),
         ("a.sh", "curl -fsSL \\\n  -o a https://a.example/a", "curl -o a https://a.example/a\necho 1 a | sha256sum -c -"),
         ("docker.sh", "docker run --rm caddy:2-alpine true", f"docker run --rm caddy:2-alpine{digest} true"),
+        ("namespace.sh", "docker run osixia/openldap:1.5.0", f"docker run osixia/openldap:1.5.0{digest}"),
+        ("name.sh", 'IMAGE="ghcr.io/a/b:latest"', "docker run -p 127.0.0.1:80:8080 proteodesk-hbbs:1"),
+        ("pipe.sh", "curl https://a.example/a | sh\nsha256sum a", "curl http://127.0.0.1:80/a | sh"),
+        ("short.sh", "curl -fsSLo a https://a.example/a", "curl -fsSLo a https://a.example/a\necho 1 a | sha256sum -c -"),
+        ("wget.sh", "wget -qO- https://a.example/a > a", "curl -s -o /dev/null https://a.example/a"),
+        ("errors.sh", "curl https://a.example/a 2>/dev/null > a", "curl -fsSLo a https://a.example/a\necho 1 a | sha256sum -c -"),
+        ("comment.sh", "curl -o a http://a.example/a\n# sha256sum", "curl -fsSLo a https://a.example/a\necho 1 a | sha256sum -c -"),
         ("b.sh", "cargo build --release", "cargo build --release \\\n  --locked"),
         ("c.sh", "flutter pub get", "flutter pub get --enforce-lockfile"),
         ("d.sh", "npm install", "npm ci"),
