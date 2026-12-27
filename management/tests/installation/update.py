@@ -11,6 +11,7 @@ The other variables are those of journey.py.
 
 import json
 import os
+import stat
 import sys
 import time
 import urllib.error
@@ -24,6 +25,7 @@ STATE = Path(os.environ["STATE"])
 SERVICES = ("console", "database", "hbbr", "hbbs", "management")
 # The version of the client release that test_release signs.
 CLIENT_VERSION = "1.5.5"
+SEALING_KEY = str(journey.INSTALLATION / "keys/secrets.key")
 MIGRATION = "SELECT max(version) FROM _sqlx_migrations"
 
 
@@ -83,7 +85,10 @@ def main() -> int:
             check("returned: images and database are those from before", now["version"] == before["version"], now["version"]["migration"])
             # Going back ends all sessions.
             sign_in(CONTROLLER, "bob")
-        check(f"{step}: settings and keys are the same", now["files"] == before["files"], len(now["files"]))
+            # setup.sh makes the key for secrets with the mode 400, restore.sh with 600. Everything else stays.
+            before["files"][SEALING_KEY][1] = stat.S_IFREG | 0o600
+        different = [name for name in before["files"].keys() | now["files"].keys() if before["files"].get(name) != now["files"].get(name)]
+        check(f"{step}: settings and keys are the same", not different, different)
         check(f"{step}: accounts, devices and records are the same", now["state"] == before["state"], "")
         works(step, console, before)
     elif step == "client-refused":

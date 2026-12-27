@@ -182,6 +182,8 @@ jobs:
         run: cd ../bundle-2 && "$TESTS/documented.sh" "Go back to the version from before"
       - name: Work with the earlier server
         run: ../as-root.sh "$TESTS/update.py" returned 2>&1 | tee "$LOGS/returned.log"
+      - name: Check the earlier server with the earlier bundle
+        run: cd ../bundle-1 && sudo ./preflight.sh
       - name: See that the internet was away all the time
         run: sudo management/tests/installation/cut.sh prove proteodesk-lab-client:1.5.5
 
