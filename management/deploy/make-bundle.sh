@@ -27,7 +27,8 @@ docker tag "$pinned" "$database"
 partial=$target.partial
 trap 'rm -rf "${partial:?}"' EXIT
 mkdir -p "$partial/images"
-cp "$here"/{offline,setup,preflight,backup,restore,recovery}.sh "$here/start.yaml" "$here/README.md" "$images" "$partial/"
+cp "$here"/{offline,setup,preflight,backup,restore,recovery,oss-inventory,oss-migrate,oss-source}.sh "$partial/"
+cp "$here"/{README,BACKUP,MIGRATION,LIMITS}.md "$here/start.yaml" "$images" "$partial/"
 sed "s|image: $pinned\$|image: $database|" "$here/compose.yaml" >"$partial/compose.yaml"
 architecture=$(docker version --format '{{.Server.Arch}}')
 echo "$architecture" >"$partial/$ARCHITECTURE"

@@ -281,5 +281,11 @@ Run these commands in `/srv/proteodesk`.
 - New certificate: write the new files over `keys/server.crt` and `keys/server.key` with `sudo tee`, which keeps their
   owner and mode, then run `sudo docker compose restart console`. A proxy in front needs the new files too.
 
-`backup.sh` and `restore.sh` in this folder save and restore the server. `backup.sh --help` lists what they need. Keep
+Other guides:
+
+- [Back up and restore the server](BACKUP.md)
+- [Move from a RustDesk server](MIGRATION.md)
+- [Known limits](LIMITS.md)
+
+Keep
 `data/id_ed25519`, `keys/secrets.key` and `.env` secret: with the first one somebody can pretend to be your server.
