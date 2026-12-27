@@ -32,6 +32,8 @@ pub struct Bundle<'a> {
     pub version: u64,
     pub lasts: SignedDuration,
     pub manifest: Value,
+    /// A folder with every file to sign, the manifest too. Without it the bundle has one synthetic package.
+    pub candidate: Option<&'a Path>,
 }
 
 impl Bundle<'_> {
@@ -42,6 +44,7 @@ impl Bundle<'_> {
             version,
             lasts: DAY,
             manifest: manifest(),
+            candidate: None,
         }
     }
 }
@@ -131,10 +134,12 @@ impl Publisher {
         if incoming.exists() {
             std::fs::remove_dir_all(&incoming).unwrap();
         }
-        let files = self.path("files");
-        std::fs::create_dir_all(&files).unwrap();
-        std::fs::write(files.join(PACKAGE), CONTENT).unwrap();
-        std::fs::write(files.join(format!("release-{VERSION}.json")), bundle.manifest.to_string()).unwrap();
+        let files = bundle.candidate.map_or_else(|| self.path("files"), Path::to_path_buf);
+        if bundle.candidate.is_none() {
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::write(files.join(PACKAGE), CONTENT).unwrap();
+            std::fs::write(files.join(format!("release-{VERSION}.json")), bundle.manifest.to_string()).unwrap();
+        }
 
         let (version, expires) = (number(bundle.version), Timestamp::now() + bundle.lasts);
         let mut editor = RepositoryEditor::new(self.root(bundle.root)).await.unwrap();
@@ -152,6 +157,11 @@ impl Publisher {
             std::fs::copy(self.root(version), metadata.join(format!("{version}.root.json"))).unwrap();
         }
         std::fs::create_dir_all(&targets).unwrap();
-        signed.copy_targets(&files, &targets, PathExists::Fail).await.unwrap();
+        if bundle.candidate.is_some() {
+            // Its files are large.
+            signed.link_targets(&files, &targets, PathExists::Fail).await.unwrap();
+        } else {
+            signed.copy_targets(&files, &targets, PathExists::Fail).await.unwrap();
+        }
     }
 }
