@@ -8,7 +8,7 @@ TOOLS="$(cd "$(dirname "$0")" && pwd)"
 API="$TOOLS/../api"
 cargo build --locked --manifest-path "$API/Cargo.toml"
 service="${CARGO_TARGET_DIR:-$API/target}/debug/proteodesk-management"
-POSTGRES_CONTAINER="$(docker run -d --rm --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=synthetic -p 127.0.0.1::5432 postgres:17-alpine -c fsync=off)"
+POSTGRES_CONTAINER="$(docker run -d --rm --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=synthetic -p 127.0.0.1::5432 postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325 -c fsync=off)"
 server="" mail_server="" provider="" MAILBOX=""
 trap '[ -z "$server" ] || kill "$server"; [ -z "$mail_server" ] || kill "$mail_server"; [ -z "$provider" ] || kill "$provider"; docker rm -f "$POSTGRES_CONTAINER" >/dev/null; rm -f "$PROTEODESK_SECRETS_KEY_FILE"; [ -z "$MAILBOX" ] || rm -rf "$MAILBOX"' EXIT
 MAILBOX="$(mktemp -d)"

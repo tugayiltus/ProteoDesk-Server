@@ -30,6 +30,8 @@ jobs:
         with:
           persist-credentials: false
       - run: management/tools/check-names.py
+      - run: management/tools/check-pins.py --self-test
+      - run: management/tools/check-pins.py
 
   service:
     runs-on: ubuntu-24.04

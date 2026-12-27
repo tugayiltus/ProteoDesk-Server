@@ -27,7 +27,7 @@ proxy="$(docker run -d --rm ${options[@]+"${options[@]}"} -e "SITES=http://:2111
 https://api:21115 {
   tls internal
   reverse_proxy $service
-}" caddy:2-alpine sh -c 'printf "%s\n" "$SITES" > /etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile')"
+}" caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 sh -c 'printf "%s\n" "$SITES" > /etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile')"
 docker network connect --alias api proteodesk-lab_lab "$proxy"
 health() { docker exec "$proxy" wget -qO /dev/null http://127.0.0.1:21114/admin/v1/health; }
 for _ in $(seq 1 30); do health 2>/dev/null && break; sleep 1; done

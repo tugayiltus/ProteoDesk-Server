@@ -6,7 +6,7 @@ set -euo pipefail
 kind="$1" binaries="$(realpath "$2")" report="$3"
 shift 3
 postgres=postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
-system=ubuntu:24.04
+system=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 service=proteodesk-load-service database=proteodesk-load-database relay=proteodesk-load-relay
 stop() {
   for name in "$service" "$database" "$relay"; do

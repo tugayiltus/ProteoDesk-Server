@@ -35,10 +35,10 @@ else
   config=/etc/caddy/Caddyfile
 fi
 caddy="$(docker run -d --rm "${network[@]}" -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$PWD/out:/srv:ro" \
-  caddy:2-alpine caddy run --config "$config")"
+  caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 caddy run --config "$config")"
 trap 'docker rm -f "$caddy" ${directory:+"$directory"} >/dev/null' EXIT
 directory="$(docker create --rm --tmpfs /var/lib/ldap -v "$TOOLS/../api/tests/ldap:/config:ro" \
-  -p 127.0.0.1::636 --entrypoint /usr/sbin/slapd osixia/openldap:1.5.0 -f /config/slapd-tls.conf -h "ldap:/// ldaps:///" -d 0)"
+  -p 127.0.0.1::636 --entrypoint /usr/sbin/slapd osixia/openldap:1.5.0@sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28 -f /config/slapd-tls.conf -h "ldap:/// ldaps:///" -d 0)"
 docker cp -q "$MAILBOX/." "$directory:/certificate" # Docker may not see the temporary folder, so it is not mounted.
 docker start "$directory" >/dev/null
 for _ in $(seq 1 60); do docker exec "$directory" ldapwhoami -x >/dev/null 2>&1 && break; sleep 0.5; done

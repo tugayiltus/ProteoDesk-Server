@@ -74,10 +74,10 @@ def servers(suite: str):
         return
     containers = []
     try:
-        postgres = ["--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_PASSWORD=synthetic", "postgres:17-alpine", "-c", "fsync=off", "-c", "max_connections=500"]
+        postgres = ["--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_PASSWORD=synthetic", "postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325", "-c", "fsync=off", "-c", "max_connections=500"]
         container, database = start_container(postgres, "5432", ["pg_isready", "-qh", "127.0.0.1"])
         containers.append(container)
-        slapd = ["--tmpfs", "/var/lib/ldap", "-v", f"{API}/tests/ldap:/config:ro", "--entrypoint", "/usr/sbin/slapd", "osixia/openldap:1.5.0", "-f", "/config/slapd.conf", "-h", "ldap:///", "-d", "0"]
+        slapd = ["--tmpfs", "/var/lib/ldap", "-v", f"{API}/tests/ldap:/config:ro", "--entrypoint", "/usr/sbin/slapd", "osixia/openldap:1.5.0@sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28", "-f", "/config/slapd.conf", "-h", "ldap:///", "-d", "0"]
         container, directory = start_container(slapd, "389", ["ldapwhoami", "-x"])
         containers.append(container)
         yield {"DATABASE_URL": f"postgres://postgres:synthetic@{database}/postgres", "LDAP_URL": f"ldap://{directory}"}

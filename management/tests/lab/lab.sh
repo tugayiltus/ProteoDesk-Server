@@ -17,8 +17,8 @@ compose() { docker compose -f "$LAB/compose.yaml" "$@"; }
 
 build_client() {
   mkdir -p "$CONTEXT"
-  # client.Dockerfile checks the checksum of the package.
   [ -s "$CONTEXT/$PACKAGE" ] || curl -fsSL --retry 3 -o "$CONTEXT/$PACKAGE" "https://github.com/rustdesk/rustdesk/releases/download/1.5.5/$PACKAGE"
+  printf '%s  %s\n' "$CLIENT_SHA256" "$CONTEXT/$PACKAGE" | sha256sum -c - >&2
   cp "$LAB/client.Dockerfile" "$LAB/client-entrypoint.sh" "$CONTEXT/"
   docker build -q -t "$IMAGE" --build-arg "PACKAGE=$PACKAGE" --build-arg "CLIENT_SHA256=$CLIENT_SHA256" -f "$CONTEXT/client.Dockerfile" "$CONTEXT"
 }
