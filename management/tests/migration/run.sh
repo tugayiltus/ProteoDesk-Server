@@ -207,6 +207,7 @@ refuse_links() { :; }
 refuse_open_path() { :; }
 has_journal() { return 1; }
 foreign_parts() { echo 0; }
+run_without_rights() { "$@"; }
 query() { sqlite3 -safe -init /dev/null -batch -noheader -bail "$1/$DATABASE_FILE" "PRAGMA trusted_schema=OFF; $2"; }
 put_files() { # folder
     local name
@@ -272,6 +273,8 @@ check 'and one above the installation' refused "can change the folder $area/shar
     migration migrate --source "$old" --installation "$area/shared/site" --owner root --backup "$backup"
 sudo chown root "$area/shared"
 sudo chmod 1777 "$area/shared"
+# The name of a backup is its second, and the unprotected script above has made one.
+sleep 1
 check 'a folder like /tmp is good enough' to_shared
 
 # The check of a folder that belongs to the user of a server, alone.
@@ -335,6 +338,30 @@ users_of_sqlite() { # The first call only asks for the safe mode, without a data
 }
 check 'sqlite3 reads the database without the rights of root, beside no other file' users_of_sqlite
 broken 'sqlite3 reads the database without the rights of root' unprotected users_of_sqlite
+sudo tee "$area/bin/hbbs" >/dev/null <<END
+#!/bin/sh
+echo "\$(id -u) \$(id -g) \$(id -G) \$(wc -l </proc/net/route) \$(cut -d ' ' -f 6 /proc/self/stat)" >>"$area/users"
+echo 'hbbs 1.2.3'
+END
+sudo chmod 755 "$area/bin/hbbs"
+user_of_hbbs() { # Without a network the list of routes is empty or only its header. The number of a session from outside is 0.
+    sudo install -m 666 /dev/null "$area/users"
+    inventory --source "$old" --hbbs-program "$area/bin/hbbs" && says 'version: 1.2.3' || return 1
+    local user group groups routes session
+    read -r user group groups routes session <"$area/users"
+    [ "$user" -ge 2000000000 ] && [ "$session" -gt 0 ] && [ "$routes" -le 1 ] && is "$group $groups" "$user $user"
+}
+check 'the old hbbs tells its version without the rights of root, a network and a terminal' user_of_hbbs
+broken 'the old hbbs tells its version without the rights of root' unprotected user_of_hbbs
+sudo tee "$area/bin/hbbs" >/dev/null <<'END'
+#!/bin/sh
+trap '' TERM
+sleep 30
+echo 'hbbs 1.2.3'
+END
+hbbs_is_stopped() { inventory --source "$old" --hbbs-program "$area/bin/hbbs" && says 'version: unknown'; }
+check 'an old hbbs that does not end is stopped' hbbs_is_stopped
+broken 'an old hbbs that does not end is stopped' unprotected hbbs_is_stopped
 sudo mkdir /run/proteodesk-look.999999999.killed
 check 'an inventory after one that was killed' inventory --source "$old"
 check 'leaves no copy behind' is "$(sudo find /run -maxdepth 1 -name 'proteodesk-look.*')" ''

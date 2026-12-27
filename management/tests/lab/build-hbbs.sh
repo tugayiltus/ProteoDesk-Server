@@ -9,10 +9,13 @@ docker run --rm --cpus 3 --memory 3g \
   -v "$SOURCE:/source:ro" -v "$LAB/target/hbbs:/out" \
   -v proteodesk-lab-cargo:/usr/local/cargo/registry -v proteodesk-lab-cargo-git:/usr/local/cargo/git -v proteodesk-lab-target:/target \
   -e OPENSSL_STATIC=1 -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_LTO=off -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 -e CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
+  -e OWNER="$(id -u):$(id -g)" \
   "$IMAGE" sh -euc '
     apk add --quiet --no-progress musl-dev make pkgconf git openssl-dev openssl-libs-static
     # gen_version writes into the source folder.
     mkdir /build && cd /source && tar -c --exclude=./management --exclude=./.git --exclude=./target . | tar -x -C /build
     cd /build && cargo build --locked --release -p hbbs --bin hbbs --bin hbbr
-    cp /target/release/hbbs /target/release/hbbr /out/'
+    cp /target/release/hbbs /target/release/hbbr /out/
+    # previous-server.sh writes over them later, without the rights of root.
+    chown "$OWNER" /out/hbbs /out/hbbr'
 file "$LAB/target/hbbs/hbbs" "$LAB/target/hbbs/hbbr"
