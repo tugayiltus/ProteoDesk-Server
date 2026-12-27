@@ -32,6 +32,7 @@ jobs:
       - run: management/tools/check-names.py
       - run: management/tools/check-pins.py --self-test
       - run: management/tools/check-pins.py
+      - run: management/tools/candidate.py --self-test --rules management/tools/candidate-rules.json
 
   service:
     runs-on: ubuntu-24.04

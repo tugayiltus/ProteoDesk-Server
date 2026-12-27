@@ -1,0 +1,37 @@
+{
+  "component": "server",
+  "compatibility": {
+    "updates_from": "0.1.0",
+    "installed_kinds": [],
+    "migrations": "../api/migrations",
+    "recoverable": []
+  },
+  "files": [
+    {
+      "name": "proteodesk-server-*-amd64.tar",
+      "kind": "bundle",
+      "platform": "linux",
+      "architecture": "x86_64",
+      "minimum_system": "Docker Engine 25",
+      "stated_in": [
+        "../deploy/README.md",
+        "Docker Engine 25 or later"
+      ]
+    },
+    {
+      "name": "proteodesk-server-*-arm64.tar",
+      "kind": "bundle",
+      "platform": "linux",
+      "architecture": "aarch64",
+      "minimum_system": "Docker Engine 25",
+      "stated_in": [
+        "../deploy/README.md",
+        "Docker Engine 25 or later"
+      ]
+    },
+    {
+      "name": "*.cdx.json",
+      "kind": "sbom"
+    }
+  ]
+}
