@@ -11,6 +11,8 @@ on:
       - management/tests/installation/**
       - management/tests/lab/lab.sh
       - management/tests/lab/client.Dockerfile
+      - management/tools/make-sbom.sh
+      - management/tools/sbom.py
       - management/api/src/releases.rs
       - management/api/examples/test_release.rs
       - management/api/Cargo.lock
@@ -97,6 +99,10 @@ jobs:
         run: |
           management/tests/installation/documented.sh "Install without the internet"
           mv ../bundle ../bundle-1
+      - name: List the components of the images
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          management/tools/make-sbom.sh ../sbom 2>&1 | tee "$LOGS/sbom.log"
       - name: Make a bundle with a newer version, which also changes the database
         run: |
           sed -i '0,/^version = "0.1.0"$/s//version = "0.1.1"/' management/api/Cargo.toml
