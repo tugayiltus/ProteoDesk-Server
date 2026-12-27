@@ -206,7 +206,8 @@ def attempt(target: str, relay: bool, pairs: Callable[[], int] = relayed) -> tup
     """One session. Whether it works, whether it takes the wanted way, and what was seen."""
     before = pairs()
     start(CONTROLLER, target)
-    time.sleep(5)
+    # Where nothing answers, the client gives up the direct way only after 18 seconds and takes the relay then.
+    wait(lambda: "Received first video frame" in client_log(CONTROLLER), 40)
     works, way = types(CONTROLLER), path(CONTROLLER)
     # A client that hbbs sends to the relay does not log its path, so the pairs in hbbr are the proof.
     new = pairs() - before
