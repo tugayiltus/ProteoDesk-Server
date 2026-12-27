@@ -33,7 +33,10 @@ services:
       PROTEODESK_SECRETS_KEY_FILE: /run/proteodesk/secrets.key
       PROTEODESK_SERVICE_SECRET: ${PROTEODESK_SERVICE_SECRET:?}
       PROTEODESK_TRUSTED_PROXY: ${PROTEODESK_SUBNET:-172.31.253}.2
-    volumes: ["./keys/secrets.key:/run/proteodesk/secrets.key:ro"]
+      # Only with a value in .env. Without them the service takes no packages of client updates.
+      PROTEODESK_UPDATE_FOLDER:
+      PROTEODESK_UPDATE_ROOT_FILE:
+    volumes: ["./keys/secrets.key:/run/proteodesk/secrets.key:ro", "./updates:/updates"]
     networks: [database, server]
     depends_on: { database: { condition: service_healthy } }
 

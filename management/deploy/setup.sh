@@ -84,6 +84,8 @@ folder() { # name, owner, mode
 (umask 022 && mkdir -p "$installation")
 folder keys 0 700
 folder data "$SERVERS_USER" 700
+# For the packages of client updates. The root of trust is in it too, so the service must not be its owner.
+folder updates 0 755
 place compose.yaml 0 644 <"$here/compose.yaml"
 place start.yaml 0 644 <"$here/start.yaml"
 place images.env 0 644 <"$images"
