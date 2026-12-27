@@ -106,7 +106,7 @@ def compare(one: dict, two: dict, known: list[dict]) -> tuple[list[str], list[st
 
 def self_test() -> None:
     def build(**files: str) -> dict:
-        return {"hbbs": {"image": "a:1", "settings": {}, "files": {name: ["file", "0o644", 0, 0, text] for name, text in files.items()}}}
+        return {"hbbs": {"image": "one", "settings": {}, "files": {name: ["file", "0o644", 0, 0, text] for name, text in files.items()}}}
 
     known = [{"image": "hbbs", "file": "log*", "reason": "has a time"}]
     base = build(program="a", log="1")
@@ -115,7 +115,7 @@ def self_test() -> None:
     foreign_owner = build(program="a", log="1")
     foreign_owner["hbbs"]["files"]["log"][2] = 5
     renamed = build(program="a", log="1")
-    renamed["hbbs"]["image"] = "a:2"
+    renamed["hbbs"]["image"] = "two"
     for case in (build(program="b", log="1"), build(log="1"), build(program="a"), foreign_owner, renamed, {}):
         assert compare(base, case, known)[1], case
     assert compare(base, build(program="a", log="2"), [])[1]
