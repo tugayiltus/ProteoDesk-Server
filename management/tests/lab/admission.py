@@ -402,8 +402,9 @@ def main() -> int:
         subprocess.run(["docker", "cp", str(LAB / "target/client/proteodesk"), f"{TARGET[-1]}:{CURRENT}"], check=True, capture_output=True)
         sh(TARGET, f"echo {CURRENT} > /etc/lab-client")
         restart()
-        started = wait(lambda: run_client(TARGET, "--get-id")[1] != "", PATIENCE)
-        check("upgrade: the new client runs", started and running() == CURRENT, (running(), (LAB / "target/client/commit").read_text().strip()))
+        # --get-id answers without the server process, so it does not show that the client is up.
+        started = wait(lambda: running() == CURRENT, PATIENCE)
+        check("upgrade: the new client runs", started, (running(), (LAB / "target/client/commit").read_text().strip()))
         # The ID comes from the network card, so it can be the same. The key and the settings tell the two apart.
         own, server, audio = key(CURRENT_IDENTITY), option("custom-rendezvous-server"), option("enable-audio")
         check("upgrade: without the command it has settings of its own", own != old and server == "" and audio == "", (own or "no key yet", server, audio))
@@ -421,9 +422,10 @@ def main() -> int:
         # The command warns that only one of the two may run from now on.
         sh(TARGET, f"rm {PREVIOUS} /etc/lab-client-stopped")
         restart()
+        started = wait(lambda: running() == CURRENT, PATIENCE)
         same = wait(lambda: run_client(TARGET, "--get-id")[1].endswith(target), PATIENCE)
         check("upgrade: the ID is the same", same, (target, run_client(TARGET, "--get-id")[1]))
-        check("upgrade: the key is the same", key(CURRENT_IDENTITY) == old and running() == CURRENT, (old, key(CURRENT_IDENTITY)))
+        check("upgrade: the key is the same", started and key(CURRENT_IDENTITY) == old, (old, key(CURRENT_IDENTITY)))
         check("upgrade: the new client keeps the strategy", wait(lambda: option("enable-audio") == "N", PATIENCE), option("enable-audio"))
         console.call("PUT", f"/strategies/{strategy}", {"name": "Upgrade lab", "options": {"enable-camera": "N"}})
         arrived = wait(lambda: applied(2), PATIENCE)

@@ -93,10 +93,14 @@ def main() -> int:
 
     created = console.call("POST", "/strategies", {"name": "Lab", "options": {"enable-audio": "N", "access-mode": "view"}})
     strategy = f"/strategies/{created['id']}"
-    console.call("PUT", f"/device-groups/{group}/strategy", {"strategy_id": created["id"]})
+    refusal = f"{ADDRESS}/api/heartbeat failed"
     distrust_certificate()
-    restart()
-    check("the client refuses a certificate that it does not trust", wait(lambda: f"{ADDRESS}/api/heartbeat failed" in server_log()), "warning in the log")
+    known = server_log().count(refusal)
+    # A client that still runs with the certificate would fetch the strategy at once, so it is assigned while none runs.
+    subprocess.run([*FILES, "stop", "target"], check=True, capture_output=True)
+    console.call("PUT", f"/device-groups/{group}/strategy", {"strategy_id": created["id"]})
+    subprocess.run([*FILES, "start", "target"], check=True, capture_output=True)
+    check("the client refuses a certificate that it does not trust", wait(lambda: server_log().count(refusal) > known), "warning in the log")
     check("no strategy is delivered then", delivery()["delivery"] is None and option("enable-audio") == "", delivery())
     trust_certificate()
     restart()
