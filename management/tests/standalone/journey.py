@@ -17,7 +17,7 @@ sys.path.insert(0, str(LAB))
 
 import admission  # noqa: E402
 import strategy  # noqa: E402
-from admission import CONTROLLER, SEED, TARGET, client_log, close, logins, path, reason, registrations, relayed, sh, sign_in, start, types, wait  # noqa: E402
+from admission import CONTROLLER, SEED, TARGET, client_log, close, delay, logins, path, reason, registrations, relayed, sh, sign_in, start, types, wait  # noqa: E402
 from enroll import ADMIN, Console, check, failures, run_client  # noqa: E402
 
 BUILT = os.environ["STANDALONE_CLIENT"] == "built"
@@ -102,6 +102,8 @@ def work(step: str, console: Console, target: str) -> None:
         admission.hbbs(relay=relay, files=COMPOSE)
         sign_in(CONTROLLER, "bob")
         before, pairs = console.call("GET", "/connections?page_size=1")["total"], relayed()
+        if relay == "N":
+            delay(step, "on")
         start(CONTROLLER, target)
         time.sleep(5)
         check(f"{step}: a session works, {kind}", types(CONTROLLER), path(CONTROLLER))
@@ -109,6 +111,8 @@ def work(step: str, console: Console, target: str) -> None:
         new = relayed() - pairs
         check(f"{step}: its path, {kind}", new == 1 if relay == "Y" else new == 0 and kind in path(CONTROLLER), f"{path(CONTROLLER)}, {new} new pairs in hbbr")
         close(CONTROLLER)
+        if relay == "N":
+            delay(step, "off")
         ended = wait(lambda: newest()["state"] == "ended")
         total = console.call("GET", "/connections?page_size=1")["total"]
         check(f"{step}: its record, {kind}", ended and total == before + 1 and newest()["user"] == "bob", newest())

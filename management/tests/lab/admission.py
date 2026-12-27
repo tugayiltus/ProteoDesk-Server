@@ -72,7 +72,12 @@ def sign_in(machine: list[str], name: str | None) -> None:
 
 
 def close(machine: list[str]) -> None:
-    sh(machine, "pkill -f 'rustdesk --[cf]'; sleep 1; rm -f /root/.local/share/logs/RustDesk/flutter_ffi/*")
+    """Ends the session and moves its log away. lab.sh logs keeps all of them."""
+    sh(
+        machine,
+        "pkill -f 'rustdesk --[cf]'; sleep 1; cd /root/.local/share/logs/RustDesk; kept=../sessions/$(date +%H%M%S.%N)"
+        '; [ -z "$(ls flutter_ffi)" ] || { mkdir -p "$kept" && mv flutter_ffi/* "$kept/"; }',
+    )
 
 
 def start(machine: list[str], target: str, kind: str = "--connect") -> None:
@@ -131,6 +136,12 @@ def relayed() -> int:
     return (log.stdout + log.stderr).count("got paired")
 
 
+def delay(step: str, state: str) -> None:
+    """Switches the delay of the controller, see delay.sh. The measured round trip shows that it was active."""
+    done = subprocess.run([str(LAB / "delay.sh"), state], stdout=subprocess.PIPE, text=True)
+    check(f"{step}: the delay of the controller is {state}", done.returncode == 0, done.stdout.strip())
+
+
 def wait(condition, seconds: int = 20) -> bool:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -154,6 +165,9 @@ def main() -> int:
 
     def allowed(step: str, machine: list[str], expected_path: str) -> None:
         before, pairs, known = total(), relayed(), logins()
+        direct = expected_path != "Relay"
+        if direct:
+            delay(step, "on")
         start(machine, target)
         time.sleep(5)
         # A refusal is proven by the same count, so it has to grow here.
@@ -163,6 +177,8 @@ def main() -> int:
         else:
             check(f"{step}: path", expected_path in path(machine) and relayed() == pairs, path(machine))
         close(machine)
+        if direct:
+            delay(step, "off")
         ended = wait(lambda: newest()["state"] == "ended")
         record = newest()
         check(f"{step}: one record with start and end", ended and total() == before + 1 and bool(record["started_at"]), {k: record[k] for k in ("user", "allowed", "reason", "state", "transport", "attempts")} | {"in time": ended, "new records": total() - before})

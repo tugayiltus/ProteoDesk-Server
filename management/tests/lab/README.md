@@ -26,6 +26,8 @@ The checks below need the real management service. `management.sh` starts it wit
 
 `admission.py`, `saved_password.py` and `LAB_HBBS=1 ./cases.sh` need the hbbs of this repository instead of the stock one. `./build-hbbs.sh` builds it, and the `hbbr` that runs beside it.
 
+`./delay.sh on` and `./delay.sh off` delay what the controller sends by 50 ms, and measure it. The tests use it where a session must take the direct way: the target tells the controller to connect shortly before it listens, and without a delay the controller can arrive too early and take the relay. It needs the kernel module `sch_netem`.
+
 ## Client built from source
 
 The program is `proteodesk`, with settings in `/root/.config/proteodesk` and logs in `/root/.local/share/logs/ProteoDesk`. The previous client is from before that name and still has the program, settings and logs of RustDesk. `lab-client` runs the client of a machine, whichever it is.
