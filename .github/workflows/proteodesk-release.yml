@@ -85,16 +85,23 @@ jobs:
     permissions:
       actions: read
     steps:
+      - name: Stop on another branch
+        if: github.ref != 'refs/heads/proteodesk/develop'
+        run: |
+          echo '::error::A release is made only from proteodesk/develop. Nothing was signed or published.'
+          exit 1
+
       # GitHub makes a missing environment by itself, without any protection. So this looks before a job uses one.
+      # The rule for branches is the real protection of the key: another branch can have another version of this file.
       - name: Stop without a protected environment
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for environment in signing publication; do
-            reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/$environment" \
-              --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length') || reviewers=0
-            [[ $reviewers =~ ^[1-9][0-9]*$ ]] || {
-              echo "::error::The environment \"$environment\" needs a reviewer. Nothing was signed or published."
+            protected=$(gh api "repos/$GITHUB_REPOSITORY/environments/$environment" --jq '.deployment_branch_policy != null
+              and ([.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length > 0)') || protected=false
+            [ "$protected" = true ] || {
+              echo "::error::The environment \"$environment\" needs a reviewer and a rule for branches. Nothing was signed or published."
               exit 1
             }
           done

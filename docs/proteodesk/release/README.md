@@ -50,7 +50,7 @@ Only the owner approves a release. The client and the server have their own rele
 1. The owner has decided the version, the channel, the place of publication and where the keys are kept.
 2. The tests of the commit are green, the nightly ones too.
 3. `compatibility` in `candidate-rules.json` is right: the oldest version that may update, and the database migrations.
-4. The environments `signing` and `publication` exist on GitHub, and each needs the approval of a reviewer. No secret is stored outside them.
+4. The environments `signing` and `publication` exist on GitHub. Each needs the approval of a reviewer and allows only the branch `proteodesk/develop`. The signing key is a secret of `signing`, never of the repository.
 5. The workflow for the release has run without "release". Build and verify are green, and the release manifest names the right commit.
 6. An installation of the version before was updated with this candidate, and went back, with its data.
 7. The keys sign on a computer that is not the build computer. The root key stays offline.

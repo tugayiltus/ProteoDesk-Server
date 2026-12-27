@@ -6,6 +6,7 @@ Usage: check-workflows.py [--self-test]
 - Each workflow starts with the right to read, and no job takes more. Only the job "publish" may write.
 - Only the jobs "sign" and "publish" may name a secret. Both wait for a protected environment and for the approval.
 - Only a person can start a workflow with these jobs, and no workflow runs foreign code with our rights.
+- No job or step goes on after a failure, so a check cannot be passed that way.
 """
 
 import copy
@@ -18,6 +19,7 @@ import yaml
 FOLDER = Path(__file__).resolve().parents[2] / ".github/workflows"
 # Each protected job, and the jobs that must have ended well before it.
 PROTECTED = {"sign": {"verify", "approval"}, "publish": {"sign"}}
+ENVIRONMENTS = {"sign": "signing", "publish": "publication"}
 READING = ({}, "read-all")
 FOREIGN_CODE = {"pull_request_target", "workflow_run"}
 # "secrets.NAME", "secrets['NAME']" and "toJSON(secrets)", also "secrets: inherit".
@@ -45,6 +47,10 @@ def expressions(value: object) -> list[str]:
     return [str(value)]
 
 
+def goes_on(job: dict) -> bool:
+    return any("continue-on-error" in part for part in [job, *job.get("steps", [])])
+
+
 def names_secret(value: object) -> bool:
     return any(SECRET.search(text) for text in expressions(value))
 
@@ -65,14 +71,19 @@ def problems(workflow: dict) -> list[str]:
         more = rights(job.get("permissions", {}))
         if more and name != "publish":
             found.append(f"the job {name} has the rights {sorted(more)}")
+        if goes_on(job):
+            found.append(f"the job {name} goes on after a failure")
         if name not in PROTECTED:
             if names_secret(job):
                 found.append(f"the job {name} sees a secret")
             if "environment" in job:
                 found.append(f"the job {name} has an environment")
             continue
-        if not job.get("environment"):
-            found.append(f"the job {name} waits for no environment")
+        environment = job.get("environment")
+        if isinstance(environment, dict):
+            environment = environment.get("name")
+        if environment != ENVIRONMENTS[name]:
+            found.append(f"the job {name} waits for the environment {environment} and not for {ENVIRONMENTS[name]}")
         if not PROTECTED[name] <= needs(job):
             found.append(f"the job {name} does not wait for {sorted(PROTECTED[name])}")
         if "if" in job:
@@ -113,6 +124,10 @@ def self_test() -> None:
         ([*build, "environment"], "signing"),
         ([*sign, "permissions"], {"contents": "write"}),
         ([*sign, "environment"], None),
+        ([*sign, "environment"], "test"),
+        ([*sign, "environment"], {"name": "${{ inputs.environment }}"}),
+        (["jobs", "verify", "continue-on-error"], True),
+        (["jobs", "approval", "steps"], [{"run": "false", "continue-on-error": True}]),
         ([*sign, "needs"], ["verify"]),
         ([*sign, "if"], "always()"),
         (["jobs", "publish", "needs"], "verify"),
