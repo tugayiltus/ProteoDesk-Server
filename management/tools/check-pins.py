@@ -23,10 +23,18 @@ LOCAL_IMAGE = re.compile(r"^(scratch$|proteodesk[-/]|\$\{)")
 IMAGE_IN_COMMAND = re.compile(
     r"(?<![\w./:@${}-])((?:[a-z0-9][\w.-]*(?::\d+)?/)*[a-z][a-z0-9_.-]*:(?:latest|stable|edge|v?\d{1,3}(?![\d])[\w.-]*))(?![\w.-]*@sha256:)(?![\w./:-])"
 )
+# These names are images with any version, also one without a number.
+KNOWN_IMAGE = re.compile(
+    r"(?<![\w./:@${}-])((?:[a-z0-9][\w.-]*/)*(?:alpine|busybox|caddy|debian|keycloak|nginx|node|openldap|postgres|python|rust|ubuntu):\w[\w.-]*)(?![\w.-]*@sha256:)"
+)
+# The image is what follows the options of these commands, so a name with a version word is found there too.
+IMAGE_COMMAND = re.compile(r"\bdocker (?:run|create|pull)\b(.*)")
+WORD_VERSION = re.compile(r"(?:^|[\s\"'])((?:[a-z0-9][\w.-]*/)*[a-z][a-z0-9_.-]*:[a-z][\w.-]*)(?=$|[\s\"'])")
 REQUEST = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|iwr)(?:\.exe)?\s")
 OUTSIDE = re.compile(r"https?://(?!127\.0\.0\.1|localhost|\[::1\])[\w$]")
 # Only the target of the answer counts, not the one of the error messages.
 NO_ANSWER = re.compile(r"(?:\s-\w*o|--output|-OutFile)[ =]?(?:/dev/null|NUL|\$null)\b|\s-\w*I\b|--head\b")
+INTERPRETER = re.compile(r"\s*(?:sudo\s+)?(?:\S*/)?(?:(?:ba|z|da)?sh|python[\d.]*|perl|node|ruby)\b")
 COMMANDS = [
     (re.compile(r"\bcargo (?:\+\S+ )?(?:build|check|clippy|install|run|test)\b"), "--locked", "cargo without --locked"),
     (re.compile(r"\bflutter pub get\b"), "--enforce-lockfile", "flutter pub get without --enforce-lockfile"),
@@ -69,12 +77,21 @@ def check(name, text):
         image = name.endswith((".yml", ".yaml")) and re.match(r"\s*(?:- )?image:\s*[\"']?([^\s\"']+)", line)
         if image and not (DIGEST.search(image[1]) or LOCAL_IMAGE.search(image[1])):
             yield number, f"image without a digest: {image[1]}"
-        if REQUEST.search(line) and OUTSIDE.search(line) and not NO_ANSWER.search(line):
+        for part in re.split(r"\|\||&&|;", line):
+            request, *targets = part.split("|")
+            if not (REQUEST.search(part) and OUTSIDE.search(part)):
+                continue
             after = " ".join(text for later, text in commands if number <= later <= number + CHECKSUM_DISTANCE)
-            if re.search(r"\|\s*(?:sudo )?(?:ba|z|da)?sh\b|\|\s*(?:sudo )?python", line) or not CHECKSUM.search(after):
+            if any(INTERPRETER.match(target) for target in targets):
+                yield number, "download that runs without a check"
+            elif not (NO_ANSWER.search(request) or CHECKSUM.search(after)):
                 yield number, "download without a checksum"
-        if name.endswith((".sh", ".py")) and (match := IMAGE_IN_COMMAND.search(line)) and not LOCAL_IMAGE.search(match[1]):
-            yield number, f"image without a digest: {match[1]}"
+        if name.endswith((".sh", ".py")):
+            found = IMAGE_IN_COMMAND.search(line) or KNOWN_IMAGE.search(line)
+            if not found and (command := IMAGE_COMMAND.search(line)):
+                found = WORD_VERSION.search(command[1])
+            if found and not LOCAL_IMAGE.search(found[1]):
+                yield number, f"image without a digest: {found[1]}"
         for command, needed, problem in COMMANDS:
             if command.search(line) and not (needed and needed in line):
                 yield number, problem
@@ -92,6 +109,12 @@ def self_test():
         ("a.yaml", "  image: postgres:17", f"  image: postgres:17{digest}"),
         ("a.sh", "curl -fsSL \\\n  -o a https://a.example/a", "curl -o a https://a.example/a\necho 1 a | sha256sum -c -"),
         ("docker.sh", "docker run --rm caddy:2-alpine true", f"docker run --rm caddy:2-alpine{digest} true"),
+        ("word.sh", "docker run --rm debian:bookworm-slim", f"docker run --rm debian:bookworm-slim{digest}"),
+        ("variable.sh", "NODE_IMAGE=node:lts", f"NODE_IMAGE=node:lts{digest}"),
+        ("unknown.sh", "docker pull a.example/tool:nightly", "docker run -v data:/data proteodesk-hbbs:nightly"),
+        ("two.sh", "curl -o /dev/null https://a.example/a; curl -o a https://a.example/b", "curl -o /dev/null https://a.example/a; true"),
+        ("tail.sh", "curl https://a.example/a | tee a | grep -o /dev/null", "curl -I https://a.example/a | grep -o a"),
+        ("hidden.sh", "curl -o /dev/null https://a.example/a | bash", "curl -o /dev/null https://a.example/a | cat"),
         ("namespace.sh", "docker run osixia/openldap:1.5.0", f"docker run osixia/openldap:1.5.0{digest}"),
         ("name.sh", 'IMAGE="ghcr.io/a/b:latest"', "docker run -p 127.0.0.1:80:8080 proteodesk-hbbs:1"),
         ("pipe.sh", "curl https://a.example/a | sh\nsha256sum a", "curl http://127.0.0.1:80/a | sh"),
