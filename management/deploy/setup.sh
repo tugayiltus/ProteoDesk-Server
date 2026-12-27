@@ -38,6 +38,7 @@ done
 [[ $address =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || fail "$address is not a name in lower case without https://, port and path"
 if [ -n "$proxy_port" ]; then
     [[ $proxy_port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$proxy_port" -le 65535 ] || fail "$proxy_port is not a port"
+    [[ ! $proxy_port =~ ^2111[567]$ ]] || fail "the port $proxy_port belongs to hbbs or hbbr. Take another one for the proxy"
 fi
 need_root
 umask 077
