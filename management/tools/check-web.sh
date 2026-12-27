@@ -35,7 +35,7 @@ else
   config=/etc/caddy/Caddyfile
 fi
 caddy="$(docker run -d --rm "${network[@]}" -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$PWD/out:/srv:ro" \
-  caddy:2-alpine caddy run --config "$config")"
+  caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 caddy run --config "$config")"
 trap 'docker rm -f "$caddy" ${directory:+"$directory"} >/dev/null' EXIT
 directory="$(docker create --rm --tmpfs /var/lib/ldap -v "$TOOLS/../api/tests/ldap:/config:ro" \
   -p 127.0.0.1::636 --entrypoint /usr/sbin/slapd osixia/openldap:1.5.0 -f /config/slapd-tls.conf -h "ldap:/// ldaps:///" -d 0)"

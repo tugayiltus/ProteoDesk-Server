@@ -3,7 +3,7 @@
 # Usage: check.sh [cargo test arguments]
 set -euo pipefail
 cd "$(dirname "$0")/../api"
-POSTGRES_IMAGE=postgres:17-alpine
+POSTGRES_IMAGE=postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
 LDAP_IMAGE=osixia/openldap:1.5.0
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
