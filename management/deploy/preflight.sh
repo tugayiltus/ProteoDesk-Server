@@ -13,6 +13,8 @@ FREE_GIB=5
 CONSOLE_PORT=443
 # hbbs and hbbr.
 PORTS=(21115/tcp 21116/tcp 21116/udp 21117/tcp)
+# As in compose.yaml: the first three parts of the network of the server.
+SUBNET=172.31.253
 # An address of these is only good in its own network, so it has to be one of this computer.
 PRIVATE='^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$'
 
@@ -69,6 +71,24 @@ address() {
     [[ $address =~ $PRIVATE ]] || return 0
     [ -n "$(ip -4 -oneline address show to "$address/32")" ] ||
         problem address "$address is not an address of this computer. It has: $(ip -4 -brief address show scope global | awk '{ print $1, $3 }' | paste -sd ',')"
+}
+
+network() {
+    local subnet own='' name routes
+    subnet=$(setting PROTEODESK_SUBNET "$installation/.env")
+    subnet=${subnet:-$SUBNET}.0/24
+    # Docker names the interface of a network after its ID. This server itself may use the addresses already.
+    for name in $(docker network ls --quiet --filter "label=com.docker.compose.project=$PROJECT"); do
+        own+="|br-$name"
+    done
+    # Networks inside of this one, and larger ones that this computer itself is in. A route to a larger network behind a
+    # router, as of a VPN, does no harm: the smaller network goes first.
+    routes=$({
+        ip -4 route show to root "$subnet"
+        ip -4 route show proto kernel scope link to match "$subnet"
+    } | sort --unique | grep -vE " dev (none$own) " | paste -sd ';' || true)
+    [ -z "$routes" ] ||
+        problem network "another network uses addresses of $subnet: $routes. Set PROTEODESK_SUBNET in $installation/.env, see README.md"
 }
 
 storage() {
@@ -132,6 +152,7 @@ docker info >/dev/null || fail 'Docker does not answer. Start it first'
 compose_version
 ports
 address
+network
 storage
 certificate
 permissions

@@ -9,8 +9,10 @@ original=${1:?installation}
 work=$(mktemp -d)
 copy=$work/copy
 helper=''
+BRIDGE=pd-preflight
 finish() {
     [ -z "$helper" ] || kill "$helper"
+    ip link delete "$BRIDGE" 2>/dev/null || true
     ! mountpoint -q "$work/small" || umount "$work/small"
     rm -rf "${work:?}"
 }
@@ -105,6 +107,30 @@ refused 'another proxy port' 'is set up with the proxy port (none)' "$setup" --a
 for port in 0 65536 127.0.0.1:8443; do
     refused "the proxy port $port" "$port is not a port" "$setup" --address desk.example.com --proxy-port "$port" "${again[@]}"
 done
+
+for port in 21115 21116 21117; do
+    refused "the proxy port $port" "the port $port belongs to hbbs or hbbr" "$setup" --address desk.example.com --proxy-port "$port" "${again[@]}"
+done
+
+fresh
+for other in 172.31.253.9/24 172.31.253.129/28 172.31.0.1/16; do
+    ip link add "$BRIDGE" type bridge
+    ip address add "$other" dev "$BRIDGE"
+    ip link set "$BRIDGE" up
+    refused "another network with $other" 'another network uses addresses of 172.31.253.0/24' check
+    echo 'PROTEODESK_SUBNET=172.30.200' >>"$copy/.env"
+    check
+    passed "another network with $other and an own one for the server"
+    fresh
+    ip link delete "$BRIDGE"
+done
+ip link add "$BRIDGE" type bridge
+ip address add 192.0.2.1/24 dev "$BRIDGE"
+ip link set "$BRIDGE" up
+ip route add 172.16.0.0/12 via 192.0.2.2
+check
+passed 'a route to a larger network does no harm'
+ip link delete "$BRIDGE"
 
 mkdir "$work/small"
 mount -t tmpfs -o size=64m tmpfs "$work/small"
