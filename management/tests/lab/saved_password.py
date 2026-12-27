@@ -16,7 +16,7 @@ import time
 import urllib.request
 
 from admission import CONTROLLER, PASSWORD, SEED, TARGET, close, hbbs, logins, sh, sign_in, types, wait
-from enroll import Console, check, failures, rustdesk
+from enroll import Console, check, failures, run_client
 from window import ADDRESS_BOOK, click, picture, window, write
 
 BOOKS, FIRST_BOOK, SECOND_BOOK, TILE = (555, 420), (530, 520), (530, 560), (776, 450)
@@ -41,7 +41,7 @@ class Client:
 
 def arrivals() -> int:
     """Connections that reached the target, with or without a login."""
-    return int(sh(TARGET, "cat /root/.local/share/logs/RustDesk/server/*.log | grep -c 'Connection opened from'") or 0)
+    return int(sh(TARGET, "cat /root/.local/share/logs/*Desk/server/*.log | grep -c 'Connection opened from'") or 0)
 
 
 def open_device(step: str, book: tuple[int, int]) -> None:
@@ -103,11 +103,11 @@ def reason() -> str:
 
 
 def main() -> int:
-    target = rustdesk(TARGET, "--get-id")[1].splitlines()[-1]
+    target = run_client(TARGET, "--get-id")[1].splitlines()[-1]
     alice, console = Client("alice"), Console(os.environ["API_URL"])
     token = console.call("POST", "/tokens", {"name": "Lab saved passwords", "scopes": ["enroll", "assign"], "days": 1})["token"]
     for arguments in (["--deploy", "--token", token], ["--assign", "--token", token, "--user_name", "alice"]):
-        code, text = rustdesk(TARGET, *arguments)
+        code, text = run_client(TARGET, *arguments)
         check(f"the target runs {arguments[0]}", code == 0, text.splitlines()[-1:])
     hbbs()
     sign_in(CONTROLLER, "alice")

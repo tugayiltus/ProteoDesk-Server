@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Build the Rust part of the ProteoDesk client for the laboratory. The source is mounted read-only.
-# Usage: build-client.sh [client | client-previous]   The program is target/<name>/rustdesk.
+# Usage: build-client.sh [client | client-previous]
+# The program is target/<name>/proteodesk, or rustdesk for the previous client, which still had the names of RustDesk.
 # Stops the build when the computer has less than 10 GB of free disk space.
 # CLIENT_SOURCE names a source folder to build instead of the pinned commit.
 set -euo pipefail
 # The only place that names the clients under test.
 CLIENT_REPOSITORY=https://github.com/tugayiltus/ProteoDesk
-CLIENT_COMMIT=bf8dc8d53b9237ec4bfa9078f834af89bfdda1f4
+CLIENT_COMMIT=285aa5b284e9f8b899fe816dfb99b7324e8c24e0
 # There is no release yet. This is the last commit before the client got updates from the management service, as the older
-# server in ../standalone/run.sh is the last one before it offered them. It already has strategies, ID changes and orders.
+# server in ../standalone/run.sh is the last one before it offered them. It already has strategies, ID changes and orders,
+# and it is from before the client got the names of ProteoDesk, so it has the program, settings and logs of RustDesk.
 PREVIOUS_COMMIT=a0d6b50a709e71664dfb796b16b5e6dd6874d877
 NAME="${1:-client}"
+PROGRAM=proteodesk
 case "$NAME" in
   client) ;;
-  client-previous) CLIENT_COMMIT="$PREVIOUS_COMMIT" ;;
+  client-previous) CLIENT_COMMIT="$PREVIOUS_COMMIT" PROGRAM=rustdesk ;;
   *) echo "usage: build-client.sh [client | client-previous]" >&2; exit 64 ;;
 esac
 LAB="$(cd "$(dirname "$0")" && pwd)"
@@ -39,15 +42,15 @@ container=$(docker run -d --rm --cpus 3 --memory 3500m \
   -v "$SOURCE:/source:ro" -v "$OUT:/out" \
   -v proteodesk-lab-client-cargo:/usr/local/cargo/registry -v proteodesk-lab-client-cargo-git:/usr/local/cargo/git \
   -v "proteodesk-lab-$NAME-target:/target" \
-  -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS=3 -e CARGO_PROFILE_RELEASE_LTO=off \
+  -e PROGRAM="$PROGRAM" -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS=3 -e CARGO_PROFILE_RELEASE_LTO=off \
   -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 -e CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
   "$IMAGE" sh -euc '
     until [ -e /start ]; do sleep 0.2; done
     mkdir /build && cd /source && tar -c --exclude=./.git --exclude=./target . | tar -x -C /build
     # build.rs writes src/version.rs, and the kept target folder would skip it.
     touch /build/build.rs
-    cd /build && cargo build --locked --release --features linux-pkg-config --bin rustdesk
-    cp /target/release/rustdesk /out/rustdesk')
+    cd /build && cargo build --locked --release --features linux-pkg-config --bin "$PROGRAM"
+    cp "/target/release/$PROGRAM" "/out/$PROGRAM"')
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
 docker logs -f "$container" &
 logs=$!

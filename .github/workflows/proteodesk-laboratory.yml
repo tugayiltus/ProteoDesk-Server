@@ -77,9 +77,9 @@ jobs:
       matrix:
         include:
           - name: sessions
-            command: ./cases.sh direct relay restart wrong-password wrong-key offline no-internet
+            command: ./cases.sh direct relay pairs restart wrong-password wrong-key offline no-internet
           - name: sessions-changed-hbbs
-            command: LAB_HBBS=1 ./cases.sh direct relay restart wrong-password wrong-key offline no-internet
+            command: LAB_HBBS=1 ./cases.sh direct relay pairs restart wrong-password wrong-key offline no-internet
           - name: relay-regions
             command: LAB_HBBS=1 LAB_RELAYS=1 ./cases.sh relay-regions
           - name: enrollment
