@@ -140,7 +140,10 @@ sudo docker update --restart=unless-stopped hbbs hbbr
 
 The old server runs again with its own data. Devices that came only after the move register there by themselves. The
 console and its accounts stay, but `hbbs` and `hbbr` of the new server stand still. Do not start them: both servers use
-the same ports. A client that has the API server and an account also works with the old server.
+the same ports.
+
+**Everybody who signed in to a client has to sign out there.** A client that is signed in cannot start a session through
+the old server. The API server can stay in its settings.
 
 For another try later, begin again with [stopping the old server](#stop-the-old-server).
 

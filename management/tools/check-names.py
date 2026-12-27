@@ -47,7 +47,7 @@ PLACES = {
     "management/contracts/internal-api.yaml": (1, "contract between hbbs and service"),
     "management/tests/installation/clients.yaml": (1, LAB),
     "management/tests/installation/journey.py": (6, LAB),
-    "management/tests/installation/move.py": (10, STOCK),
+    "management/tests/installation/move.py": (11, STOCK),
     "management/tests/installation/update.py": (2, LAB),
     "management/tests/lab/README.md": (2, PREVIOUS),
     "management/tests/lab/admission.py": (16, PREVIOUS),

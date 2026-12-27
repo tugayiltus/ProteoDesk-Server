@@ -176,6 +176,10 @@ def returned(before: dict) -> None:
     check("returned: the clients register by themselves", registered_since(before["registrations"]), registrations())
     check("returned: the old server has its devices", rows(OLD) == before["rows"], len(before["rows"]))
     check("returned: the old server has its key", (OLD / KEY).read_text() == before["key"], "")
+    works, _, _ = journey.attempt(rustdesk(TARGET, "--get-id")[1], False, stock_pairs)
+    # The client waits for a key exchange that the stock server does not know.
+    check("returned: a client that is signed in cannot connect", not works, journey.reason(CONTROLLER))
+    sign_in(CONTROLLER, None)
     stock_sessions("returned")
     check("returned: the console still answers", journey.healthy(), "")
     policy = [journey.inspect(name, "{{.HostConfig.RestartPolicy.Name}}") for name in ("hbbs", "hbbr")]
