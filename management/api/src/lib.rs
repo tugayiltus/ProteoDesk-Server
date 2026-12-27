@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware::{map_request, map_response};
+use axum::middleware::{from_fn, map_request, map_response};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
@@ -202,6 +202,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/internal/v1/admission", post(admission::admit))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(map_response(protect_response))
+        .layer(from_fn(sessions::remember_client))
         .with_state(pool)
 }
 

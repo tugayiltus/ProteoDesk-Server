@@ -1,0 +1,10 @@
+# The clients of clients.yaml as computers of the LAN that lan.sh makes. Used after clients.yaml.
+networks:
+  lab:
+    driver: macvlan
+    driver_opts: { parent: lan-devices }
+    ipam:
+      config:
+        - subnet: 192.168.77.0/24
+          ip_range: 192.168.77.128/25
+          gateway: 192.168.77.10

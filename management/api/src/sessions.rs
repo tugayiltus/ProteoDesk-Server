@@ -2,11 +2,12 @@
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
-use axum::Json;
-use axum::extract::{ConnectInfo, FromRequestParts, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Response};
+use axum::{Json, RequestExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
@@ -399,6 +400,28 @@ pub async fn refuse_without_factor(pool: &PgPool, user: &User) -> Result<(), Api
     Ok(())
 }
 
+tokio::task_local! {
+    /// The client of the request that this task answers.
+    static CLIENT: IpAddr;
+}
+
+/// Answers a request with the address of its client at hand for `with_client`.
+pub async fn remember_client(mut request: Request, next: Next) -> Response {
+    match request.extract_parts::<ConnectInfo<SocketAddr>>().await {
+        Ok(ConnectInfo(address)) => CLIENT.scope(address.ip().to_canonical(), next.run(request)).await,
+        // Whatever needs the address refuses such a request itself.
+        Err(_) => next.run(request).await,
+    }
+}
+
+/// Adds the address of the client to what the audit log says about a sign-in.
+pub fn with_client(mut changes: Value) -> Value {
+    if let Ok(address) = CLIENT.try_with(IpAddr::to_string) {
+        changes["address"] = json!(address);
+    }
+    changes
+}
+
 /// The address that attempts are counted under. One IPv6 host usually has a whole /64.
 pub fn network(address: SocketAddr) -> IpAddr {
     match address.ip().to_canonical() {
@@ -478,7 +501,7 @@ pub async fn open(connection: &mut PgConnection, user: &User, kind: Kind, elsewh
         action: "session.create",
         scope: "sessions",
         target: &user.username,
-        changes: json!({ "kind": kind.name() }),
+        changes: with_client(json!({ "kind": kind.name() })),
     };
     audit::record(connection, event).await?;
     Ok(token)
@@ -524,7 +547,7 @@ pub async fn record_refusal(pool: &PgPool, user: &User, reason: &str) -> Result<
         action: "session.refused",
         scope: "sessions",
         target: &user.username,
-        changes: json!({ "reason": reason }),
+        changes: with_client(json!({ "reason": reason })),
     };
     let mut connection = pool.acquire().await?;
     Ok(audit::record(&mut connection, event).await?)

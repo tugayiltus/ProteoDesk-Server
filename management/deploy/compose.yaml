@@ -44,11 +44,15 @@ services:
     environment:
       PROTEODESK_SITE: https://${PROTEODESK_ADDRESS:?}:8443
       PROTEODESK_API: management:21114
+      # A proxy on this computer comes in through the gateway of the network. Nobody else is trusted.
+      PROTEODESK_PROXY: "${PROTEODESK_PROXY_PORT:+${PROTEODESK_SUBNET:-172.31.253}.1}"
     volumes:
       - ./keys/server.crt:/run/proteodesk/server.crt:ro
       - ./keys/server.key:/run/proteodesk/server.key:ro
     tmpfs: ["/tmp"]
-    ports: ["443:8443"]
+    # With PROTEODESK_PROXY_PORT only programs on this computer reach the console, on that port. One setting for both,
+    # because everybody who can reach that port is trusted as the proxy.
+    ports: ["${PROTEODESK_PROXY_PORT:+127.0.0.1:}${PROTEODESK_PROXY_PORT:-443}:8443"]
     networks: { server: { ipv4_address: "${PROTEODESK_SUBNET:-172.31.253}.2" } }
     depends_on: { management: { condition: service_healthy } }
 
@@ -89,6 +93,7 @@ networks:
       config:
         - subnet: ${PROTEODESK_SUBNET:-172.31.253}.0/24
           ip_range: ${PROTEODESK_SUBNET:-172.31.253}.128/25
+          gateway: ${PROTEODESK_SUBNET:-172.31.253}.1
 
 volumes:
   database:

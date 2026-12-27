@@ -431,7 +431,7 @@ pub async fn sign_in(pool: &PgPool, access: &Access, directory: &Directory, user
                 action: "session.refused",
                 scope: "sessions",
                 target: username,
-                changes: json!({ "reason": "not invited", "provider": directory.name }),
+                changes: sessions::with_client(json!({ "reason": "not invited", "provider": directory.name })),
             };
             audit::record_own(&mut *pool.acquire().await?, event).await?;
             return Err(NOT_INVITED);
