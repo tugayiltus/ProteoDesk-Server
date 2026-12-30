@@ -1,0 +1,35 @@
+# Starts a job again when a program of GitHub held port 443 of its machine, at most twice. Any other failure stays red.
+# This is the only workflow with the right to start runs. check-workflows.py keeps it to that.
+name: proteodesk-rerun
+
+on:
+  workflow_run:
+    workflows: [proteodesk-installation, proteodesk-guides, proteodesk-offline]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.id }}
+
+jobs:
+  rerun:
+    # The first attempt and two more. Not for runs of other repositories.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # The code of the default branch, never that of the run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: management/tools/rerun-held-port.py "$RUN"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
