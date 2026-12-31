@@ -7,6 +7,8 @@ Usage: check-workflows.py [--self-test]
 - Only the jobs "sign" and "publish" may name a secret. Both wait for a protected environment and for the approval.
 - Only a person can start a workflow with these jobs, and no workflow runs foreign code with our rights.
 - No job or step goes on after a failure, so a check cannot be passed that way.
+- One exception: proteodesk-rerun.yml starts after other workflows and may start their jobs again. It has one job, sees
+  no secret and only gets the code of the default branch.
 """
 
 import copy
@@ -22,6 +24,8 @@ PROTECTED = {"sign": {"verify", "approval"}, "publish": {"sign"}}
 ENVIRONMENTS = {"sign": "signing", "publish": "publication"}
 READING = ({}, "read-all")
 FOREIGN_CODE = {"pull_request_target", "workflow_run"}
+RERUN = "proteodesk-rerun.yml"
+RERUN_RIGHTS = {"actions": "write", "contents": "read"}
 # "secrets.NAME", "secrets['NAME']" and "toJSON(secrets)", also "secrets: inherit".
 SECRET = re.compile(r"\bsecrets\b", re.IGNORECASE)
 
@@ -53,6 +57,26 @@ def goes_on(job: dict) -> bool:
 
 def names_secret(value: object) -> bool:
     return any(SECRET.search(text) for text in expressions(value))
+
+
+def rerun_problems(workflow: dict) -> list[str]:
+    """The exception for the workflow that starts jobs again, nothing more than that."""
+    found = []
+    if set(workflow.get("on", workflow.get(True))) != {"workflow_run"}:
+        found.append("it starts with more than the end of another workflow")
+    if set(workflow["jobs"]) != {"rerun"} or workflow["jobs"]["rerun"].get("permissions") != RERUN_RIGHTS:
+        return [*found, f"it is more than one job with the rights {RERUN_RIGHTS}"]
+    job = workflow["jobs"]["rerun"]
+    if "run_attempt < 3" not in job.get("if", ""):
+        found.append("the number of attempts has no limit")
+    if any({"ref", "repository"} & set(step.get("with", {})) for step in job["steps"]):
+        found.append("it gets other code than that of the default branch")
+    # Everything else has to follow the rules for all workflows.
+    rest = copy.deepcopy(workflow)
+    rest.pop(True, None)
+    rest["on"] = "workflow_dispatch"
+    rest["jobs"]["rerun"].pop("permissions")
+    return found + problems(rest)
 
 
 def problems(workflow: dict) -> list[str]:
@@ -138,6 +162,38 @@ def self_test() -> None:
             target = target[step]
         target[place[-1]] = value
         assert problems(bad), f"{place} = {value} was not seen"
+    rerun = {
+        "on": {"workflow_run": {"types": ["completed"]}},
+        "permissions": {"contents": "read"},
+        "jobs": {
+            "rerun": {
+                "if": "github.event.workflow_run.run_attempt < 3",
+                "permissions": {"actions": "write", "contents": "read"},
+                "steps": [{"uses": "checkout", "with": {"persist-credentials": False}}, {"run": "again"}],
+            }
+        },
+    }
+    assert rerun_problems(rerun) == [], rerun_problems(rerun)
+    assert problems(rerun), "the exception is open for every workflow"
+    job = ["jobs", "rerun"]
+    for place, value in [
+        (["on"], {"workflow_run": None, "pull_request": None}),
+        (["on"], {"pull_request_target": None}),
+        (["permissions"], {"actions": "write"}),
+        (["jobs", "second"], {"steps": []}),
+        ([*job, "permissions"], {"actions": "write", "contents": "write"}),
+        ([*job, "permissions"], "write-all"),
+        ([*job, "if"], "always()"),
+        ([*job, "env"], {"KEY": "${{ secrets.KEY }}"}),
+        ([*job, "steps"], [{"uses": "checkout", "with": {"ref": "${{ github.event.workflow_run.head_sha }}"}}]),
+        ([*job, "steps"], [{"run": "false", "continue-on-error": True}]),
+    ]:
+        bad = copy.deepcopy(rerun)
+        target = bad
+        for step in place[:-1]:
+            target = target[step]
+        target[place[-1]] = value
+        assert rerun_problems(bad), f"{place} = {value} was not seen in the exception"
     without = {name: part for name, part in good.items() if name != "permissions"}
     assert problems(without), "missing rights were not seen"
     print("the check sees every wrong right")
@@ -148,7 +204,10 @@ def main() -> int:
         self_test()
         return 0
     files = sorted(FOLDER.glob("proteodesk-*.y*ml"))
-    found = [f"{path.name}: {problem}" for path in files for problem in problems(yaml.safe_load(path.read_text(encoding="utf-8")))]
+    found = []
+    for path in files:
+        check = rerun_problems if path.name == RERUN else problems
+        found += [f"{path.name}: {problem}" for problem in check(yaml.safe_load(path.read_text(encoding="utf-8")))]
     print("\n".join(found) or f"{len(files)} workflows have only the rights that they need")
     return 1 if found or not files else 0
 

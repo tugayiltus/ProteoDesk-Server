@@ -35,6 +35,7 @@ jobs:
       - run: management/tools/candidate.py --self-test --rules management/tools/candidate-rules.json
       - run: management/tools/check-workflows.py --self-test
       - run: management/tools/check-workflows.py
+      - run: management/tools/rerun-held-port.py --self-test
 
   service:
     runs-on: ubuntu-24.04
